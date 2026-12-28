@@ -379,12 +379,49 @@ Do not start another variant of the current frozen-feature design before G1 fini
 
 Change one thing at a time, with at least 20 matched seeds. G5 is the link between the tracks: the controller built for this deadline becomes the data generator and teacher.
 
+### DAgger with the replay controller as teacher (details for G5 and G7)
+
+[Code as DAgger](https://arxiv.org/abs/2612.10332) uses a program instead of a person as the corrector. It raised mean success from 25.7% to 59.3% over six simulated tasks. Its recipe, adapted here:
+
+1. **Teacher.** Freeze the replay controller once a stage passes at least 95% of seeds, both from normal starts and after disturbances. Below that, it teaches mistakes.
+2. **Find failures.** Roll out the policy from G1. Collect about 10 failed videos per stage and note the first wrong moment in each.
+3. **Disturb there.** Shift the base, hand or sponge just before that moment. Start with ±3 cm and ±10°. This is the useful idea in Twin-DAgger: generate data where and when the policy fails.
+4. **Correct.** Let the teacher recover and finish the stage. Record from the moment correction starts. Exclude the disturbance itself, and keep only runs that succeed.
+5. **Amount.** The paper used 1,000 recovery runs per task and condition. Start with 300 for stage 1 and check for a gain before scaling.
+6. **Train.** Sample original demonstrations and recoveries equally. Recompute normalisation. The paper used 20,000 updates at batch size 384.
+7. **Correct the policy's own states.** Let the policy drive, label its states with the teacher's action, retrain, and repeat at most three rounds.
+
+The teacher may use simulator object poses while collecting. The policy's inputs must stay public. The teacher must pause its demo clock and re-anchor before labelling, or its labels will chase the wrong point in time.
+
+### The team's method list, reviewed
+
+Papers marked † were judged only from this repo's own notes, not read for this plan.
+
+| Method | Listed as | Verdict | Why |
+|---|---|---|---|
+| GR00T flow fine-tuning | P0 | **Do first (G1)** | Only partly done so far. The GR00T N1.7 team in REAL-I trained one checkpoint per task for 20,000 to 25,000 steps at batch size 64 |
+| MimicGen / ATLAS† | P1 | **Do now** | MimicGen's segment transform is the core of section 5. Scorer events can cut the segments, so manual annotation is not needed first |
+| Twin-DAgger | P1 | **After the deadline**, with the code teacher | Matched ordinary DAgger with 15% of the human corrections in its tests |
+| Grounded 3D point injection | P1 | **After G1. Best fit among the model changes** | Raised GR00T N1.6 from 28.1% to 60.2% when object positions moved. It normally needs depth, but here the handle and wall points follow from the base pose, and the sponge from the table plane |
+| REAL-I short horizons | P0 | Already tried | Prefixes of 4, 8 and 16 are in the repo. The paper lists each team's settings and does not compare horizons. Revisit in G6 |
+| Rotation 6D | P0 | Done, keep | In `geometry.py` and the later codecs |
+| Relative actions | P0 | Done, extend | Already relative to the hand or base. The next step is the chamber frame (G4) |
+| HG-DAgger† | P1 | Only if a VR rig is ready | Costs operator time. In one BEHAVIOR 2026 report, 70 human recovery segments moved the score from 0.267 to 0.367, which was not statistically significant |
+| Residual RL / PLD | P2 | Later | Strong results, but it needs many rollouts and a base policy that already gets close. Best for wiping or final placement |
+| REPAIR | P2 | Later | It distils specialists that must be trained first |
+| Live Imitation† | P2 | Skip for now | It speeds up a correction loop that does not exist yet |
+| DEPO†, PICES† | P3 | Skip for now | They refine a policy that already works |
+
 The finals use a real robot, where object poses and contacts will not match these replays. The learned policy and the vision work are what carry over, so G1 to G7 matter if the team qualifies.
 
 ## 10. Evidence behind the choice
 
 | Source | Relevant finding | Limit |
 |---|---|---|
+| [BEHAVIOR 2026 champion](https://arxiv.org/abs/2612.35965) (21 Dec 2026) | A coding agent built and refined programs from perception, planning and control, and routed between them and learned policies. It beat its own learned-only versions on nearly all tasks. The program runs were then used as extra training data. This is the closest match to this plan | 100 household tasks, with depth cameras and many refinement rounds. Most scores fell on hidden instances |
+| [BEHAVIOR 2026 runner-up](https://arxiv.org/abs/2611.13818) | The strongest mainly learned entry: 0.615 score and 41.2% full success. Used a 16B world action model, visual history, progress inputs and skill-specific adapters | Too large to build in this time |
+| [BEHAVIOR 2026, 9th place](https://arxiv.org/abs/2611.14432) | One learned policy. On 14 tasks an online agent averaged 0.639 against 0.108 for the policy | The agent needs a large online model, which is not allowed here |
+| [Code as DAgger](https://arxiv.org/abs/2612.10332) | A program as corrector raised success from 25.7% to 59.3% | Six shorter tasks. The program must work first |
 | [Mixture of Policies, BEHAVIOR-1K 2026](https://arxiv.org/abs/2612.00939) | On 15 tasks, task-specific code around a frozen policy raised successes from 11 to 81 of 150. The best trained policies reached 56 | Different robot and tasks. Ranked 8th |
 | [BEHAVIOR 2025 winner](https://arxiv.org/abs/2512.06951) | Tracked stages with voting. A rule that reopens a failed grasp gave 2.2 times the score on 13 tasks | 39 episodes. The authors say ablations are limited |
 | [MimicGen](https://arxiv.org/abs/2310.17596) | Object-relative demo segments can be transformed and replayed. Its data generation success varied from 22% to 74% on the two tasks checked here (Square and Threading) | Uses object poses. Mobile base support is basic |
