@@ -3,6 +3,11 @@
 # Headless by default: the xrdp desktop's X server lacks RandR providers and crashes Isaac Sim.
 set -euo pipefail
 B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -d "$B/.cache/tk-local/usr/lib" ]]; then
+  tk="$B/.cache/tk-local/usr/lib"
+  export LD_LIBRARY_PATH="$tk/x86_64-linux-gnu:$tk${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export PYTHONPATH="$tk/python3.12:$tk/python3.12/lib-dynload${PYTHONPATH:+:$PYTHONPATH}"
+fi
 unset DISPLAY XAUTHORITY; export HEADLESS=1
 export OMNI_KIT_ACCEPT_EULA=YES PYTHONNOUSERSITE=1 TMPDIR="$B/.cache/tmp"
 export XDG_CACHE_HOME="$B/.cache/xdg"   # the root disk is full: keep shader caches on the RAID

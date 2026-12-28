@@ -1,7 +1,7 @@
 # Local environments, model weights and generated outputs
 /.cache/
-/.train-env/
-/ecm2027_sim_track/
+/.train-env
+/ecm2027_sim_track
 /pilot/
 /out/
 /chamber_server.local.json

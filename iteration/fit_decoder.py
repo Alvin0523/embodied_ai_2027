@@ -7,7 +7,7 @@ from pathlib import Path
 import json, argparse
 import torch
 from geometry import fk,encode,decode,metrics
-root=Path('iteration')
+from runtime_paths import root
 def load_set(episodes,indices=range(8)):
     files=[f'{e:02d}-{i}.pt' for e in episodes for i in indices]
     xs=[torch.load(root/'features'/f,weights_only=True) for f in files]

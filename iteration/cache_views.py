@@ -3,7 +3,8 @@ from pathlib import Path
 import time,sys,os
 import torch, av, pandas as pd,numpy as np
 from eval_galbot import load,task,data
-cache=Path("iteration/cache")
+from runtime_paths import root as runtime
+cache=runtime/"cache"
 def frame(v,t):
     st=v.streams.video[0]
     v.seek(int(t/(30*st.time_base)),stream=st,backward=True)

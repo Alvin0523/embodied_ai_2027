@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import time,sys
 import torch
 from eval_galbot import load
-base=Path('iteration')
+from runtime_paths import root as base
 def forward(h,d,noise,steps):
     h.num_inference_timesteps=steps
     h.action_horizon=noise.shape[1]

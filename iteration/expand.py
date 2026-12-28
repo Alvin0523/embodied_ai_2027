@@ -1,5 +1,6 @@
 """GPU stage of the local sweep. Expand training to the whole demonstration."""
 from pathlib import Path
+from runtime_paths import root as runtime
 import time,sys,json
 import torch
 import cache_views as cv
@@ -19,7 +20,7 @@ def choose_samples(actions,stride=30):
     return sorted(t for t in select if 0<=t<=len(actions)-16)
 
 @torch.no_grad()
-def extract(folder,device='cuda',limit=None,episodes=None):
+def extract(folder,device='cuda',limit=None,episodes=None,*,roots=None,sampler=choose_samples,instruction=None):
     folder.mkdir(exist_ok=True,parents=True)
     policy,pre,_=cv.load(device)
     policy.config.use_bf16=False
@@ -34,18 +35,19 @@ def extract(folder,device='cuda',limit=None,episodes=None):
     zero=torch.zeros(1,16,132,device=device)
     files=sorted((cv.data/'data').glob('*/*.parquet'))
     for ep in (TRAIN+DEV if episodes is None else episodes):
-        f=files[ep]
+        f=files[ep] if roots is None else next((roots[ep]/'data').rglob('*.parquet'))
+        video_dir=(cv.data if roots is None else roots[ep])/'videos'
         out=folder/f'{ep:02d}.pt'
         if out.exists():continue
         df=cv.pd.read_parquet(f)
         a=cv.np.stack(df.action)
-        indices=choose_samples(a)[:limit]
-        views={c.name:cv.av.open(str(c/f.parent.name/(f.stem+'.mp4'))) for c in sorted((cv.data/'videos').iterdir())}
+        indices=sampler(a)[:limit]
+        views={c.name:cv.av.open(str(c/f.parent.name/(f.stem+'.mp4'))) for c in sorted(video_dir.iterdir())}
         chunks=[]
         try:
             for j,t in enumerate(indices):
                 state=torch.tensor(df.iloc[t]['observation.state']).float()[None]
-                b=pre({'task':[cv.task],'observation.state':state.clone(),**{k:cv.frame(v,t) for k,v in views.items()}})
+                b=pre({'task':[instruction or cv.task],'observation.state':state.clone(),**{k:cv.frame(v,t) for k,v in views.items()}})
                 bi,ai=net.prepare_input(policy._filter_groot_inputs(b,include_action=False))
                 assert ai.embodiment_id.item()==10
                 bo=net.backbone(bi)
@@ -87,7 +89,7 @@ def fit(folder,dest,device='cuda',steps=1500):
     print('Best expanded decoder',rank[0]['name'])
 if __name__=='__main__':
     dest=Path(sys.argv[1])
-    folder=Path('iteration/dense-v1')
+    folder=(runtime/'dense-v1')
     extract(folder)
     torch.cuda.empty_cache()
     fit(folder,dest)

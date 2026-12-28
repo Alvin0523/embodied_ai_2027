@@ -6,7 +6,11 @@ from lerobot.policies.groot.modeling_groot import GrootPolicy
 from lerobot.policies.factory import make_pre_post_processors
 from lerobot.configs.policies import PreTrainedConfig
 data=Path("pilot/batch1_16")
-ck="pilot/batch-1798019723/checkpoints/001000/pretrained_model"
+pointer=Path("pilot/latest-checkpoint")
+ck=os.environ.get("ECM_CHECKPOINT") or (
+    pointer.read_text().strip() if pointer.exists()
+    else "pilot/batch-1798019723/checkpoints/001000/pretrained_model"
+)
 task=pd.read_parquet(data/"meta/tasks.parquet").index[0]
 def load(device):
     torch.manual_seed(42)

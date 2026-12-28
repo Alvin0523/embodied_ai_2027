@@ -33,9 +33,16 @@ echo "$root" >iteration/latest-run
 exec > >(tee -a "$root/run.log") 2>&1
 trap 'code=$?; echo "Run exited with code $code at $(date). Results in $root"' EXIT
 echo "Started $(date) in $root"
+if [[ -z ${ECM_CHECKPOINT:-} && -s pilot/latest-checkpoint ]]; then
+    export ECM_CHECKPOINT="$(cat pilot/latest-checkpoint)"
+fi
+if [[ -n ${ECM_CHECKPOINT:-} ]]; then
+    export ECM_ITERATION_ROOT="$root/refit"
+    mkdir -p "$ECM_ITERATION_ROOT"/{cache,features}
+    echo "$ECM_CHECKPOINT" >"$root/checkpoint.txt"
+fi
 python3 scripts/preflight.py
-weights=iteration/final/decoder.pt
-test -s "$weights" && test -s iteration/final/test.json || { echo 'Offline selection has not completed yet'; exit 1; }
+weights="${ECM_ITERATION_ROOT:-iteration}/final/decoder.pt"
 py="$PWD/.train-env/bin/python"
 "$py" - <<'PY'
 import torch,shutil
@@ -43,6 +50,14 @@ assert torch.cuda.is_available(),'PyTorch cannot see CUDA'
 print('GPU',torch.cuda.get_device_name(), 'free GiB',round(torch.cuda.mem_get_info()[0]/2**30,1))
 assert shutil.disk_usage('.').free>12*2**30,'Insufficient RAID space for recordings'
 PY
+if [[ -n ${ECM_CHECKPOINT:-} ]]; then
+    "$py" iteration/cache_views.py cuda
+    "$py" iteration/decoder_data.py cuda
+    "$py" iteration/drive_views.py cuda
+    "$py" iteration/select_decoder.py expanded
+    "$py" iteration/select_decoder.py test
+    "$py" iteration/test_workflow.py
+fi
 "$py" iteration/policy.py "$weights" cuda
 "$py" iteration/expand.py "$root"
 "$py" iteration/benchmark.py "$root"

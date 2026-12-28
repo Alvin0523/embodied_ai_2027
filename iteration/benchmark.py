@@ -1,20 +1,30 @@
 """Paired short GR00T rollouts. Only completed runs count as full scores."""
 import os,sys,time,subprocess,socket,json,tempfile
 from pathlib import Path
+from runtime_paths import root as runtime
 from policy import Policy
 sys.path.extend(['ecm2027_sim_track','ecm2027_sim_track/examples/policy_docker','ecm2027_sim_track/.venv/lib/python3.12/site-packages'])
 from example_policy import grpc,PolicyClient,pb,decode
 
-def schedule(step,prefix):
-    index=step*30//50
-    return index%prefix,step==0 or index//prefix!=((step-1)*30//50)//prefix
-def run(model,folder,prefix,steps):
+def schedule(step,prefix,rate=30):
+    index=step*rate//50
+    return index%prefix,step==0 or index//prefix!=((step-1)*rate//50)//prefix
+def run(model,folder,prefix,steps,rate=30,*,local_scene_seed=None):
+    folder=Path(folder).resolve()
     folder.mkdir()
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0))
         port=sock.getsockname()[1]
     path=folder/'metrics.json'
     cmd=['./run_sim.sh',f'--ipc_port={port}','--eval_record_dir',str(folder/'episodes'),'--eval_metrics_path',str(path)]
+    # Only the local test harness creates a seeded scene. The challenge client
+    # never sets reset parameters, and the seed is not a policy input.
+    if local_scene_seed is not None:
+        assert isinstance(local_scene_seed,int) and 0<=local_scene_seed<=10000
+        cfg=json.loads(Path('chamber_server.local.json').read_text())
+        config=folder/'local-scene.json'
+        config.write_text(json.dumps(dict(cfg,seed=local_scene_seed),indent=2))
+        cmd.extend(['--eval_env_config',str(config)])
     print('Starting',folder)
     with (folder/'server.log').open('w') as log:
         server=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT)
@@ -32,7 +42,7 @@ def run(model,folder,prefix,steps):
                 transition=client.get_observation(pb.Empty(),timeout=180)
                 assert len(transition.observations)==1
                 for step in range(steps):
-                    idx,refresh=schedule(step,prefix)
+                    idx,refresh=schedule(step,prefix,rate)
                     if refresh:actions=model.predict(decode(transition.observations[0]))
                     transition=client.step(pb.ActionBatch(actions=[pb.Action(values=actions[idx].tolist())]),timeout=120)
                     if (step+1)%250==0:print(folder.name,step+1,flush=True)
@@ -50,7 +60,8 @@ def run(model,folder,prefix,steps):
         score_path=None
     m=json.loads(score_path.read_text()) if score_path else json.loads(path.read_text())['chamber_process']
     if m['episode_steps']!=step+1:raise RuntimeError(f'Unexpected step count in {folder}')
-    result=dict(directory=folder.name,complete=complete,steps=step+1,prefix=prefix,points=m['points'],score=m['process_score'])
+    result=dict(directory=folder.name,complete=complete,steps=step+1,rate=rate,prefix=prefix,points=m['points'],score=m['process_score'])
+    result.update(terminated=bool(transition.terminated[0]),truncated=bool(transition.truncated[0]))
     print(result)
     (folder/'result.json').write_text(json.dumps(result,indent=2))
     return result
@@ -83,5 +94,5 @@ def main():
     root=Path(sys.argv[1])
     ranking=json.loads((root/'training.json').read_text())
     ridge=next(r['name'] for r in ranking if r['name'].startswith('ridge-'))
-    sweep(root,{'expanded':root/(ridge+'.pt'),'adamw':root/'adamw.pt','pilot':Path('iteration/final/decoder.pt')})
+    sweep(root,{'expanded':root/(ridge+'.pt'),'adamw':root/'adamw.pt','pilot':(runtime/'final/decoder.pt')})
 if __name__=='__main__':main()

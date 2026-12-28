@@ -1,5 +1,7 @@
 # GR00T N1.7 autonomous local experiment
 
+The [whole-task GR00T experiments](GENERALIST.md) and [measured results](GENERALIST_RESULTS.md) cover the later 802-episode work. The instructions below describe the earlier pilot.
+
 Run from the project root in a GPU-enabled terminal after following the [server setup](../README.md).
 
 ```bash
@@ -39,3 +41,31 @@ The stationary reference is only an offline diagnostic. The small wrist improvem
 ## Local verification
 
 From the project directory run `source iteration/env.sh` followed by `.train-env/bin/python iteration/test_workflow.py`. This checks the 30-to-50 Hz schedule, both weight export paths, and the preview gate using synthetic scores. It does not start a GPU job. The raw-frame CPU check is `.train-env/bin/python iteration/policy.py iteration/final/decoder.pt cpu`.
+
+## Fresh training on HTX
+
+After fetching and merging the 16 batch 1 demonstrations, run `bash groot_batch.sh` on a GPU node. Training publishes `pilot/latest-checkpoint` only after saving the model and config. Run `python3 scripts/preflight.py` to check inputs. The launcher uses the latest checkpoint unless you set `ECM_CHECKPOINT` to another compatible checkpoint directory.
+
+Run `bash iteration/launch.sh worker` inside a Slurm GPU job. Each fresh evaluation stores the checkpoint path in `checkpoint.txt` and rebuilds the cached views, input features, selection and decoder checks under that run's `refit/` directory. Use `bash iteration/launch.sh status` to see the active log. The four decoder test episodes also contributed to the base model's training.
+
+### HTX timing ablation, December 24
+
+For the pinned batch, episode 1 in the original HDF5 sets physics dt to
+0.005 seconds and decimation to 4. The 4,430 converted commands and joint
+observations match contiguous original rows beginning at offset 8. Decode
+the video by its encoded 30 fps timestamps to retrieve frame indices, then
+advance one action per 50 Hz simulation step for this experiment. Preserve
+the 30 Hz option to reproduce earlier baselines.
+
+Recorded-action diagnostics covered episodes 0, 1 and 11 for 2,250 simulator
+ticks each. Compare Slurm arrays 76225 (indices 0–2) and 76239. Only episode
+1 at 50 Hz achieved stable opening. It also lifted the part. These are
+partial replay checks and do not measure learned policy performance.
+
+The matched learned previews use arrays 76236 and 76246 with prefixes 4, 8
+and 16. See the directory in pilot/lid-root. The feature split is 0–47 for
+training, 48–55 for selection and 56–63 for held-out evaluation. Single-demo
+contact tests reuse windows within episode 1 and are only diagnostic.
+
+For workflow tests using the original HTX pilot refit, source iteration/env.sh
+and set ECM_ITERATION_ROOT to the refit subdirectory of the pilot trial.

@@ -1,5 +1,6 @@
 """Run the refitted native GR00T decoder on observed RGB, instruction and joint state."""
 from pathlib import Path
+from runtime_paths import root as runtime
 import torch, numpy as np, sys
 from eval_galbot import load,task
 from geometry import decode, fk
@@ -45,6 +46,7 @@ class Policy:
         m=torch.load(weights,map_location='cpu',weights_only=True)
         self.device=device
         self.mode=m['mode']
+        self.instruction=m.get('instruction',task)
         self.policy,self.pre,_=load(device)
         self.policy.config.use_bf16=False
         self.net=self.policy._groot_model
@@ -54,7 +56,7 @@ class Policy:
     @torch.inference_mode()
     def predict(self,obs):
         raw=torch.as_tensor(obs['joint_pos'],dtype=torch.float32).reshape(1,77)
-        batch={'task':[task],'observation.state':raw.clone()}
+        batch={'task':[self.instruction],'observation.state':raw.clone()}
         for cam in ['first_person_camera_rgb','left_hand_camera_rgb','right_hand_camera_rgb']:
             batch['observation.images.'+cam]=torch.tensor(obs[cam]).permute(2,0,1)[None]/255.
         packed=self.policy._filter_groot_inputs(self.pre(batch),include_action=False)
@@ -75,8 +77,8 @@ def check(weights,device):
     errors=[]
     for ep,i in [(12,0),(12,3),(13,4)]:
         fn=f'{ep:02d}-{i}.pt'
-        c=torch.load(Path('iteration/cache')/fn,weights_only=True)
-        f=torch.load(Path('iteration/features')/fn,weights_only=True)
+        c=torch.load((runtime/'cache')/fn,weights_only=True)
+        f=torch.load((runtime/'features')/fn,weights_only=True)
         obs={'joint_pos':c['raw'][0].numpy()}
         for cam in sorted((data/'videos').iterdir()):
             with av.open(str(cam/'chunk-000'/f'file-{ep:03d}.mp4')) as v:
