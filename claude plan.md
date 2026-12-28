@@ -1,0 +1,410 @@
+# ECM 2027 simulation round: plan
+
+Written 29 December 2026, 01:10 SGT, against commit `1dde814` and simulator commit `9759226`.
+Submission closes **30 December 2026, 12:00 SGT**.
+
+## 1. Decision
+
+1. **Submit a staged controller that replays demonstration segments anchored to the world frame.** It uses the cameras only for the objects that move between episodes.
+2. **Train GR00T N1.7 on spare GPUs only.** It replaces a stage only when it beats the replay on the same seeds.
+3. **Get a safe submission in before improving it.** The most recent submission is the one that counts, so never replace a tested image with an untested one.
+
+This differs from `AGENTS.md`, which keeps hand-authored trajectories out of policy evaluation. That is this project's own research rule. The [organisers' FAQ](https://docs.google.com/document/d/1BhqCn5QO8kWDkaibk2TsQPP3jNJ4uTyVRjx2UktMkZA/edit) allows perception-and-planning control. Keep the learned and replay results in separate tables.
+
+**Status of this plan.** The repo, simulator source, rules and papers were read. Nothing was run in Isaac Sim. Items marked **[verify]** are assumptions with a test attached. Clock times are targets.
+
+## 2. Rules that shape the design
+
+| Rule | Consequence |
+|---|---|
+| 20 episodes per submission, 13 points each, 900 simulated seconds each | Reliability matters more than a best run |
+| Up to 5 valid submissions, latest counts. The FAQ calls a submission valid once its results are returned. Feedback takes 5 to 10 working days | Do not expect feedback before the deadline. Local testing is the only signal |
+| Submissions received before the deadline count even if evaluated later | A submission on 30 December morning is fine |
+| Ties are broken by shorter completion time, over fully completed episodes only | Ignore speed until full completions are common |
+| Cameras and proprioception only. No simulator object poses | Privileged states may be used offline to choose segments, never in the client |
+| Official evaluation controls the base by velocity only | Send the 19-value action, not the 20-value wheel format |
+| Evaluator picks the number of environments (protocol allows 1 to 27) | The client must batch and keep separate state per environment |
+| Sponge and packing box move by centimetres. Chamber is fixed | Perception is needed for the sponge and both boxes |
+| No internet during evaluation | Everything goes in the image |
+
+Ask on the ECM Discord today: **"Is replaying segments of the released demonstrations, retargeted from live perception and proprioception, allowed as a perception-and-planning method?"** The FAQ says perturbations exist to stop models memorising demonstrations, so get a written answer. Carry on building meanwhile.
+
+### Scorer conditions, with our own margins
+
+From `robofinals_tasks/chamber_service_task.py`. A stage is only assessed after every point of the previous stage is credited.
+
+| Point | Official condition | Our target |
+|---|---|---|
+| 1a Lid lifted | Front edge up 1 cm | Passes on the way to 1b |
+| 1b Lid open | Opening ≥ 40% (36°), under 0.1 rad/s, for 1 s | ≥ 45%, still for 1.5 s |
+| 2 Old part lifted | 1 cm above its resting pose | 5 cm |
+| 3 Part in box | Centre within ±17.5 cm of the box centre, below the rim, under 5 cm/s for 1 s | Within ±8 cm, wait 1.5 s after release |
+| 4a Sponge lifted | 1 cm | 5 cm, grip confirmed |
+| 4b Five faces | 0.5 s continuous contact, sponge centre within 8 cm of that face, and that face is the nearest | 1 s per face, away from corners |
+| 5a New part lifted | 1 cm | 5 cm |
+| 5b New part placed | Centre within 5 cm of the old part's original pose, under 5 cm/s for 1 s | Within 2 cm, wait 1.5 s |
+| 6 Lid closed | Opening ≤ 0.5%, still for 1 s | Press down 2 s, then release |
+
+- Points latch. If the lid falls later, 1b stays credited, but the lid must be reopened to continue.
+- 0.5% opening is about 5.5 mm at the lid's front edge. "Nearly closed" scores nothing.
+- The five faces can be wiped in any order, but all five are needed before stage 5.
+
+### Why reliability comes first
+
+Expected score if every point has the same independent success rate:
+
+| Per-point rate | Expected score | Full completion |
+|---:|---:|---:|
+| 80% | 4.2 / 13 | 6% |
+| 90% | 7.2 / 13 | 25% |
+| 95% | 9.6 / 13 | 51% |
+| 98% | 11.5 / 13 | 77% |
+
+A demonstration lasts about 100 simulated seconds on average (4.5M rows over 900 episodes at 50 Hz). The limit is 900 s. **There is time for several retries per episode, so retries are the cheapest way to raise these rates.**
+
+## 3. Where the project stands
+
+| Track | Best evidence | Location |
+|---|---|---|
+| Single GR00T policy | 1/13 in a full episode. 2/13 in short previews. Latest version: 0 stable openings in 2 previews | This branch |
+| Staged learned controller, runs C29 to C55 | `packing_variants.py` lists 17 runs from reset that reached release of the old part. Placement counts are not in git | HTX cluster, `out/`, `pilot/` |
+| Scripted controller | 5/13 once, run interactively. Not yet repeated from reset | Workstation. Files such as `lid.py`, `wipe.py` and `service.py` are git-ignored |
+
+### Why the single policy fails, most likely cause first
+
+1. **Little of the model is trained.** `joint_model.setup` exposes the embodiment projections and the last transformer block. The 802-episode runs add small context modules and positional embeddings, and make one pass. They start from a checkpoint trained for 1,000 steps at batch size 1 on 16 episodes. NVIDIA's [simulation recipe](https://docs.nvidia.com/learning/physical-ai/gr00t-e2e-workflow/latest/simulation-workflow/groot-fine-tuning-sim.html) tunes the visual backbone, projector and whole diffusion model for 20,000 steps.
+2. **The loss pulls towards an average.** In `generalist_balance.py` and `generalist_public_train.py`, `noise[::2]=0; t[::2]=0` makes half of each batch regress straight from zero, and inference starts from zero. With several demonstrated styles this favours their mean, which may match none of them.
+3. **The stage is hidden.** History covers 64 ticks (1.28 s) and the instruction never changes. Which walls are already wiped cannot be known from that.
+4. **Starts are off-distribution.** All 802 training episodes start at one base pose. Evaluation varies it by ±10 cm and ±10°.
+5. **Feedback is faster than the arm.** The policy replans every 4 ticks (80 ms). Arm damping over stiffness is 320/1400 = 0.229 s, and the audit measured about 10 frames of lag. New observations barely differ from the last ones.
+6. **Comparisons are too small.** 3 of 4 successes has a 95% interval of 30% to 95%.
+
+These are diagnoses from code, ranked by judgement. Section 9 tests them.
+
+## 4. Rescue work first (before 03:00)
+
+- [ ] Copy the ignored scripted controllers off the workstation (`/mnt/raid/wm_data/ecm2027`). The list is at the end of `.gitignore`.
+- [ ] Copy these launchers and the policy modules they call off the HTX cluster: `pilot/approach-confirm.sh`, `contact-eval.sh`, `contact-fit.sh`, `mv-matched.sh`, `packing-eval-python.sh`, `packing-replay.sh`, `wipe-trial.sh`, `night.sh`.
+- [ ] Save `GalBot-current.md`, `GalBot-current.json`, `log.md`, and the C29 to C55 plans and summaries.
+- [ ] Check for private paths, credentials and HTX restrictions before committing any of it. Commit code only, on its own branch.
+- [ ] Read the C29 to C55 placement counts and write them in section 11. They decide the fallback in section 8.
+- [ ] Deal with the job cut-offs. `night_start.py` refuses work after **29 December 19:45 SGT**. `evening_budget.py` expired on 28 December. `confirm_watch.py` reads `out/galbot-live/deadline`. Use a new launcher for this work instead of editing the old ones, and get approval for the extra cluster time if it is needed.
+
+## 5. The replay controller
+
+### 5.1 Main idea
+
+The chamber and old part start at fixed poses. The robot's base pose can be recovered from public observations, and the project log reports the two arms agreeing to within two micrometres. So a demonstrated hand path can be stored in the world frame and converted to the robot's current frame at every tick. The random start then only affects the drive to the chamber.
+
+A simplified motion model with the official start randomisation, base smoothing and arm lag gave these hand errors at the grasp:
+
+| Method | Median | 95th percentile |
+|---|---:|---:|
+| Replay raw commands | 122 mm | 258 mm |
+| Drive the base to the demonstrated pose and re-anchor the hand | about 0 mm | about 0 mm |
+
+That model has no contact, slip or sensor noise. It shows the start offset can be removed, not that the task succeeds.
+
+### 5.2 Files to create
+
+```
+anchored/
+  frames.py      base pose, frame conversion, forward kinematics
+  base.py        base servo and command smoothing inverse
+  demos.py       load a demo, convert to world frame, cut into segments
+  player.py      demo clock, target interpolation, stage execution
+  gates.py       grip, lid and progress checks
+  vision.py      sponge and box localisation
+  controller.py  per-environment stage machine with retries
+  client.py      batched gRPC client
+  data/          selected segments (.npz) and kinematics.json
+  tests/         frame, smoothing, reset and batching tests
+docker/Dockerfile
+tools/rank_segments.py   offline ranking in the simulator
+tools/run_eval.py        seeded evaluation and summary table
+```
+
+The client needs only NumPy, SciPy, OpenCV and gRPC. With no GR00T stage it needs no GPU and no model weights.
+
+### 5.3 Frames
+
+- `eef_pos` and `eef_quat` are world-frame, relative to the environment origin, quaternions in `xyzw`.
+- The observed hand frame differs from USD `arm_link7` by a half-turn about local X. Forward kinematics gives `arm_link7`.
+- Arm commands are absolute `arm_link7` targets in the robot root frame. **[verify]** The existing codec treats them this way. Confirm with test T1.
+- `joint_pos` is relative to the defaults. `geometry.fk` adds them back. `iteration/kinematics.json` is generated by `export_kinematics.py` and is git-ignored, so ship a copy inside the image.
+- Head camera pose also needs the leg and head joints. Extend `export_kinematics.py` with that chain.
+
+These functions passed a synthetic round-trip test:
+
+```python
+import numpy as np
+from scipy.spatial.transform import Rotation as R
+
+X180 = np.diag([1., -1., -1.])
+
+def se3(p, rot):
+    t = np.eye(4); t[:3, :3] = rot; t[:3, 3] = p
+    return t
+
+def base_pose(eef_pos, eef_quat, fk_link7):
+    """World pose of base_link from both arms."""
+    est = [se3(eef_pos[i], R.from_quat(eef_quat[i]).as_matrix() @ X180) @ np.linalg.inv(fk_link7[i]) for i in (0, 1)]
+    gap = np.linalg.norm(est[0][:3, 3] - est[1][:3, 3])
+    if gap > 1e-3:
+        raise ValueError(f'left/right base estimates disagree by {gap*1000:.2f} mm')
+    return est[0]
+
+def pose7(t):
+    return np.r_[t[:3, 3], R.from_matrix(t[:3, :3]).as_quat()]
+
+def to_root(base_live, target_world):
+    return pose7(np.linalg.inv(base_live) @ target_world)
+```
+
+In the submitted client, replace the exception with "keep the last good estimate and log it". A crash would lose every environment.
+
+### 5.4 Preparing a demonstration
+
+For each tick `t`:
+
+1. Compute the demo base pose `B[t]` from `obs/eef_pos[t]`, `obs/eef_quat[t]` and `obs/joint_pos[t]`.
+2. Store the commanded hands in the world frame: `W_cmd[t] = B[t] @ A_cmd[t]`.
+3. Store the measured hands in the world frame, `W_meas[t]`. The clock uses these.
+4. Store grippers and base pose. Decode wheels to body velocity with the simulator README formula.
+
+Timing details that are easy to get wrong:
+
+- One action is one 50 Hz tick, even though the video header says 30 fps.
+- `states[t-1]` in the HDF5 matches observation `t`. Use `obs/` for the robot and shift `states/` by one for objects.
+- LeRobot copies of batches may start several rows after the HDF5. Episode 1 starts at row 8.
+- The LeRobot files lack `eef_pos`, so use the HDF5 files. 216 training episodes have full measured object states locally. Some of the recovered archives are partial.
+
+### 5.5 Moving the base
+
+The simulator smooths native base commands with `v = 0.9 v + 0.1 a`. Demo wheel values are already smoothed. Invert it:
+
+```python
+class BaseCommand:
+    def __init__(self, alpha=.1, limit=10.):
+        self.alpha, self.limit, self.v = alpha, limit, np.zeros(3)
+    def reset(self): self.v[:] = 0
+    def __call__(self, want):
+        a = np.clip((want - (1 - self.alpha) * self.v) / self.alpha, -self.limit, self.limit)
+        self.v = (1 - self.alpha) * self.v + self.alpha * a
+        return a
+```
+
+- Wanted velocity = demo velocity scaled by the clock rate, plus 1.5 × pose error, expressed in the live body frame.
+- Start with caps of 0.6 m/s and 0.6 rad/s. Demonstrations reach about 0.7 m/s at the 95th percentile.
+- Call `reset()` when that environment resets.
+- Drive to the demo's parking pose with the hands in the demo's travel pose. The first scripted approach hit the workspace with low arms, so keep the demonstrated order of raising the hands and moving sideways.
+
+### 5.6 The demo clock
+
+Let demo time slow down or pause when the robot falls behind. This is the main protection against contact delays.
+
+```python
+class Clock:
+    def __init__(self, n, slow=.015, stop=.040, rate=1.):
+        self.n, self.slow, self.stop, self.rate, self.s = n, slow, stop, rate, 0.
+    def step(self, err):
+        k = np.clip((self.stop - err) / (self.stop - self.slow), 0, 1)
+        self.s = min(self.s + self.rate * k, self.n - 1)
+        return self.s
+```
+
+- `err` is live hand against `W_meas[s]`, **not** against `W_cmd[s]`. Commands lead the hand by about 0.23 s by design, so comparing with commands would stall the clock.
+- Interpolate positions linearly and rotations by slerp. Take gripper values from the nearest earlier tick.
+- Never skip a gripper change. Hold the clock for 0.4 s at each close or open so the fingers finish moving.
+- If the clock pauses for more than 3 s, the stage has failed. Go to its retry.
+- Run contact segments at `rate=0.7` first. Time is plentiful.
+
+### 5.7 Choosing segments
+
+1. Cut every candidate at scorer events, by replaying the scoring logic on the recorded object states.
+2. Discard candidates with regrasps, dropped objects, early lid falls or long pauses.
+3. Prefer **one demonstration for stages 1 to 3**, so the arms, lid and part stay consistent. The left hand's lid support and the right hand's grasp belong together.
+4. Replay the best 40 in the simulator from random starts. Rank by success over seeds, then by smallest clock pause.
+5. Keep the top 3 per stage. The first is the default and the others are retry options.
+
+`generalist_demo_late_handoff_isaac.py` already restores a recorded state and checks the readback. Use it to test later stages without first solving earlier ones. Restored tests have no warm start for contacts, so confirm every winner in a run from reset.
+
+### 5.8 Stage details
+
+| Stage | Anchor | Notes |
+|---|---|---|
+| 1 Open lid | World | Previous failures: the lid fell when the hands left, and the base was pulled backwards by the arc. Use a demo that advances the base as the hands rise. Do not release until the open check passes |
+| 2 Extract | World | Same demo as stage 1. Keep lid support if the demo does |
+| 3 Pack | Empty box | Shift the release point by the measured box offset. ±17.5 cm is generous, but the rim can still be hit |
+| 4a Pick sponge | Sponge | See below |
+| 4b Wipe | World | Five short segments, one per face. Finish each before starting the next, and record which are done |
+| 5 Replace | Full box for the pick, world for the place | The pick needs the box offset. The place must be within 5 cm |
+| 6 Close | World | Pushing is accepted. Press at the front edge, hold 2 s, then retreat upwards and away |
+
+**Sponge.** It starts within ±5 cm with any yaw.
+
+- Choose the demo whose recorded sponge pose is nearest, weighting yaw most. Hundreds of demos should leave only a small correction. **[verify]** Check yaw coverage first.
+- Treat a 180° turn as equivalent only if the grasp and black-side-down wipe allow it.
+- Let `D = sponge_live @ inv(sponge_demo)`. Apply `D` to the hand targets through approach, grasp and lift. Fade it to identity after the lift, before entering the chamber. The hand and sponge then match the demo inside the chamber.
+- Previous failure: the rising lid struck the sponge during reopening. Open the lid fully and confirm it before the sponge comes near.
+
+**Wiping.** This is 5 of the 13 points and depends on the sponge staying in the grip.
+
+- Aim for a sponge centre 3 to 5 cm from the face, at least 12 cm from any other face, moving slowly for 1 s. The cavity half-widths are 34.4 and 34.7 cm, and the floor is 18.3 cm below the old part's resting centre.
+- If contact is weak, push the target 1 cm further into the wall. Tune that offset offline using the contact sensor.
+- Do the easiest faces first, since any order counts.
+
+### 5.9 Checks the client can make
+
+| Check | Signal | Starting threshold |
+|---|---|---|
+| Holding an object | Driven gripper joint after a close command | 0.85 to 1.665 rad for 6 checks in a row |
+| Closed on nothing | Same joint | Above 1.665 rad (fully closed is 1.703) |
+| Lost an object | Joint jumps to fully closed while carrying | Change above 0.20 rad |
+| Lid open | Hand height while in contact, plus the image check in `lid_guard.py` | Hand height for 45% opening |
+| Lid closed | Hand height at the front edge while pressing, plus an image check | Within 3 mm of the demo's closed height |
+| Stage stalled | Demo clock | Paused for 3 s |
+
+The gripper thresholds come from this repo's audits. Refit them per object from recorded demos. `lid_guard.py` needs `lid-evidence-v1.npz` from the cluster.
+
+### 5.10 Retries
+
+| Failure | Response |
+|---|---|
+| Lid did not open | Retreat along the approach path, reset the hands, try again. After two failures, switch demo |
+| Lid fell later | If carrying the sponge, put it down clear of the lid sweep, reopen, then resume at the first unfinished step |
+| Missed grasp | Open, retreat 10 cm, relocalise, retry with a 1 cm offset pattern |
+| Sponge dropped on the table | Relocalise and repeat 4a |
+| Sponge dropped in the chamber | Look from above with the wrist camera and pick it up. If it cannot be found after two tries, repeat the last face motion once, then stop |
+| Replacement misplaced | Regrasp from its current position if visible |
+| 850 s reached | Hold still. Do not disturb a placed part or a closed lid |
+
+Allow up to 4 tries per stage. The client never sees the score, so its own record of finished steps must be conservative: when unsure, repeat the step.
+
+## 6. Vision
+
+Use the head camera, colour segmentation and a ray-to-table intersection. No depth network is needed.
+
+- [ ] **Fix the principal point first.** `galbot.py` specifies (343.1, 226.8), while `tray_geometry.py` uses (320, 240). That 23-pixel difference is about 12 cm sideways at 1 m. Project known chamber corners into a recorded image and keep whichever matches. **[verify]**
+- [ ] Take the sponge's resting height from recorded states. It spawns around 0.85 m and drops.
+- [ ] Average 10 frames after 1 s of settling, before the arms block the view. Relocalise just before the grasp.
+- [ ] Fit a rectangle for sponge yaw. Resolve the 180° ambiguity only if the grasp needs it.
+- [ ] Estimate both boxes from their rims. Reuse `tray_geometry.py`. If detection fails or the offset exceeds 8 cm, use the nominal position.
+- [ ] Acceptance on at least 100 recorded starts: 95% of sponge positions within 1.5 cm and yaw within 8°.
+
+The public simulator does not move the boxes. Make a **separate test copy** of the scene with box offsets of ±3 cm. Do not change the official checkout or its scoring.
+
+## 7. Tests, in order
+
+| ID | Test | Pass condition |
+|---|---|---|
+| T1 | Hold: command the current hand poses for 5 s | Drift under 5 mm, no rotation jump. Confirms the command frame |
+| T2 | Base pose from both arms, over a full demo | Estimates agree within 1 mm and match the recorded root pose |
+| T3 | Drive to the parking pose from 20 random starts | All within 1 cm and 1°, no collisions |
+| T4 | Replay one demo from its own recorded start | Reaches at least the stable lid |
+| T5 | Stage 1 from 20 random starts | At least 18 of 20 |
+| T6 | Stages 1 to 3 from 20 random starts | At least 16 of 20 |
+| T7 | Sponge pick from restored states and from reset | At least 18 of 20 |
+| T8 | Each wiped face separately | At least 18 of 20 per face |
+| T9 | Stages 5 and 6 from restored states | At least 16 of 20 each |
+| T10 | Full episodes, 20 fresh seeds | Record mean score and first failed point |
+| T11 | Same image with 1, 2 and 4 environments, ending at different times | No state shared between environments |
+| T12 | T10 again with shifted boxes | No large drop in mean score |
+
+T4 matters most. Earlier open-loop replays opened the lid stably in 1 of 3 episodes, so expect some demos to fail even with correct frames. **If fewer than 3 of the best 40 pass T4, stop tuning and check the frame conversion and timing before anything else.**
+
+Rules for results:
+
+- Fix 20 development seeds and 20 final seeds now. Never tune on the final seeds.
+- Compare versions on the same seeds.
+- Report the mean score, each point's rate, and the first failed point.
+- Keep replay, staged-learned and single-policy results in separate tables.
+
+## 8. Timeline and decision points
+
+| Time (SGT) | Work | Decision |
+|---|---|---|
+| 29 Dec 01:00–03:00 | Section 4. Ask the Discord question. T1 and T2 | Frames confirmed |
+| 03:00–08:00 | Batched client and Docker around a do-nothing policy. Demo conversion. T3 and T4 on 8 GPUs | Is there a demo that opens the lid? |
+| 08:00–12:00 | T5 and T6. Sponge vision offline | **12:00: choose the base.** If replay stages 1 to 3 pass 12 of 20, continue. Otherwise use the C29 to C55 opener and pickup, or the scripted controller, whichever repeats best from reset |
+| 12:00–16:00 | T7 and T8 | Which faces are reliable? |
+| 16:00–19:00 | T9, retries, T11 | |
+| 19:00–20:00 | **Safe submission**, whatever works end to end | Submit if it beats the best repeatable local result |
+| 20:00–02:00 | T10 and T12. Fix the most common first failure only | |
+| 30 Dec 02:00–07:00 | Freeze features. Final 20 seeds on the built image | |
+| 07:00–09:00 | **Final submission**, only if better on the same seeds | |
+| 09:00–12:00 | Buffer for upload problems | No code changes |
+
+If work splits across people or agents: one on frames, player and client, one on segment ranking and simulator jobs, one on vision and grip checks, one on Docker and evaluation.
+
+If time runs short, drop work in this order: GR00T training, box perturbation test, stage 6, stage 5, extra wipe faces. Never drop batching, per-environment reset or the final container test.
+
+### Submission checklist
+
+- [ ] Linux `amd64` image. The default entrypoint starts the client with no arguments.
+- [ ] Reads `ECM27_EVAL_ENDPOINT` and waits for the server.
+- [ ] Sends 19 finite values per environment, unit quaternions, positions within ±10 m, velocities within ±10.
+- [ ] Handles `FAILED_PRECONDITION` by calling `GetObservation`. Never blindly resends a `Step` that timed out.
+- [ ] Resets base smoothing, clock, stage, vision and retry counts for each finished environment.
+- [ ] Catches errors per environment and holds position, so one failure cannot stop the batch.
+- [ ] Runs with networking restricted to the simulator.
+- [ ] Runs well inside the 300-minute wall-clock limit per episode.
+- [ ] CPU, GPU and memory needs are stated, and the dataset is acknowledged.
+- [ ] A person on the team approves and sends each submission.
+
+## 9. GR00T track
+
+### Before the deadline, on spare GPUs only
+
+**G1. Standard fine-tune as a control.** This tests cause 1 directly.
+
+- Start from clean `nvidia/GR00T-N1.7-3B`, not the 16-episode checkpoint.
+- Use NVIDIA's own training script. Tune the projector and the full diffusion model, keep the language model frozen, and tune the visual backbone if memory allows.
+- 802 training episodes, 20,000 steps, batch size 32 or more, standard noise sampling.
+- Add no extra losses or context modules. Fix the action horizon and use the same value in evaluation.
+- Evaluate on 20 seeds for stage 1 only.
+
+Do not start another variant of the current frozen-feature design before G1 finishes.
+
+### After the deadline
+
+| Step | Change | Tests cause |
+|---|---|---|
+| G2 | Add the current stage and a five-bit record of wiped faces as inputs. Predict the stage and smooth it by voting | 3 |
+| G3 | Train on one consistent style per stage, and restore normal noise sampling | 2 |
+| G4 | Express hand state and actions in the chamber frame, using the recovered base pose | 4 |
+| G5 | Generate 1,000 or more successes with the replay controller from random starts. Add small action noise that the controller corrects | 4 |
+| G6 | Compare executing 4, 8 and 16 ticks per prediction | 5 |
+| G7 | Correct the policy's own failures, using the replay controller as teacher | Remaining drift |
+
+Change one thing at a time, with at least 20 matched seeds. G5 is the link between the tracks: the controller built for this deadline becomes the data generator and teacher.
+
+The finals use a real robot, where object poses and contacts will not match these replays. The learned policy and the vision work are what carry over, so G1 to G7 matter if the team qualifies.
+
+## 10. Evidence behind the choice
+
+| Source | Relevant finding | Limit |
+|---|---|---|
+| [Mixture of Policies, BEHAVIOR-1K 2026](https://arxiv.org/abs/2612.00939) | On 15 tasks, task-specific code around a frozen policy raised successes from 11 to 81 of 150. The best trained policies reached 56 | Different robot and tasks. Ranked 8th |
+| [BEHAVIOR 2025 winner](https://arxiv.org/abs/2512.06951) | Tracked stages with voting. A rule that reopens a failed grasp gave 2.2 times the score on 13 tasks | 39 episodes. The authors say ablations are limited |
+| [MimicGen](https://arxiv.org/abs/2310.17596) | Object-relative demo segments can be transformed and replayed. Its data generation success varied from 22% to 74% on the two tasks checked here (Square and Threading) | Uses object poses. Mobile base support is basic |
+| [Agentic Data Curation](https://arxiv.org/abs/2612.06252) | Better demo data and training recipes raised mean success from 31.3% to 98.0% on 11 single tasks. Pauses, mixed strategies and missing recovery data were common causes | Shorter tasks than this one |
+| [STAGE](https://arxiv.org/abs/2611.35981) | Policy plus code reached 53.75%, against 45% for the policy alone and 16.25% for code alone | Uses a large online planner, which is not possible here |
+
+STAGE is a useful warning: code alone did worst there, on unseen tasks. This task has a fixed chamber, a fixed order and hundreds of demonstrations, which is why replay is a reasonable bet here. T4 to T6 decide whether that holds.
+
+## 11. Results log
+
+Fill in as work proceeds. Record failures too.
+
+| Time | Version | Test | Seeds | Result | First failed point | Next action |
+|---|---|---|---|---|---|---|
+| | C29–C55 | Placement counts from the cluster | | | | |
+| | Scripted | Repeat of 5/13 from reset | | | | |
+
+## 12. Open questions
+
+1. Has a valid submission been made, and how many of the five are used?
+2. Is demonstration replay confirmed as allowed?
+3. Can code developed on the HTX cluster be committed to this repo and included in a submission?
+4. Which GPUs are free until 30 December 09:00?
