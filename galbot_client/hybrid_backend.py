@@ -52,6 +52,7 @@ class Profile:
     shift_approach: bool = False
     grip_alignment: bool = False
     glide: bool = False
+    preshape: bool = False
 
     def __post_init__(self):
         if self.wall not in ("corridor", "retain", "edge", "incline", "withdraw", "relief", "bridge", "egress",
@@ -61,8 +62,10 @@ class Profile:
             raise ValueError("unknown posture controller")
         if self.approach_planner not in (None,"grasp","center","place","pocket"):
             raise ValueError("unknown reach planner")
-        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.settle_entry,self.post_release,self.soft_mount,self.shift_approach,self.grip_alignment,self.glide)):
+        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.settle_entry,self.post_release,self.soft_mount,self.shift_approach,self.grip_alignment,self.glide,self.preshape)):
             raise ValueError("boolean options required")
+        if self.preshape and self.approach_planner!='pocket':
+            raise ValueError('open-hand correction requires a calibrated sponge approach')
         if (self.wrist_response or self.early_descent) and self.wall not in ("coordinated","travel","repress","supported","verified","motion","soft_load","travel_retry","pressure_window","responsive"):
             raise ValueError("wrist feedback needs a confirmed plateau")
         if self.settle_retry and (not self.wrist_response or self.wall not in ("verified","motion","soft_load")):
@@ -162,6 +165,7 @@ def _activate(m, profile):
     confirm(m, "confirm")
     if profile.lift:
         m.finish.lift_mode = profile.lift
+    m.finish.preshape = profile.preshape
     if profile.approach_planner:
         m.finish.approach_planner = profile.approach_planner
     check = seat(m, True)

@@ -48,6 +48,8 @@ try:
         if hasattr(selected,'release_guard'):
             for state in (a,b):
                 assert state.later.brake_margin==selected.brake_margin
+                if hasattr(selected,'preshape'):
+                    assert state.p.finish.preshape==selected.preshape
                 if hasattr(selected,'glide'):
                     assert state.glide==selected.glide
                 if hasattr(selected,'grip_alignment'):

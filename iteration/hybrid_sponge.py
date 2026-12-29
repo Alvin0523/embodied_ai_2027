@@ -88,6 +88,60 @@ class Track:
                           observed_center=self.target.tolist(),yaw=self.yaw))
 
 
+# Fit from open-hand observations in the earlier development runs. The model
+# estimates lateral error in millimetres at the ordinary close, before contact.
+CLOSING_ERROR=np.array([3.93658907,2.20029721,-2.84404692,-.19207822,.96569633,
+                        -1.79814251,3.82573529,2.9044318,.60473428,2.54024207])
+CENTER_MM=-1.159519
+
+
+def intercept_window(rows):
+    """Predict the closure offset from three consecutive open-hand frames."""
+    a=np.asarray(rows,dtype=float)
+    if a.shape!=(3,9) or not np.isfinite(a).all():return None
+    # tick, three grip-frame target errors, marker (u,v,area), wheel speed, jaw
+    x=a[-1]
+    if (not np.all(np.diff(a[:,0])==4) or max(a[:,8])>=.45 or max(a[:,7])>=.01
+            or not np.all((a[:,4]>40)&(a[:,4]<70)&(a[:,5]>33)&(a[:,5]<76)&(a[:,6]>50))
+            or not 415<=x[6]<=590 or not -.060<x[1]<-.017
+            or abs(x[2])>.033 or abs(x[3])>.068
+            or a[-1,1]<=a[0,1] or a[-1,6]<=a[0,6]):return None
+    b=x-a[0]
+    return np.array([x[2]*100,b[2]*250,(x[4]-55.)/5,b[4]/2,(x[6]-470.)/100,
+                     b[6]/150,x[1]*30,x[3]*20,(x[5]-52)/6,1.])
+
+
+class OpenHand:
+    """Apply one bounded approach correction while the gripper is open."""
+    def __init__(self):
+        self.frames=[]
+        self.start=None
+        self.offset=0.
+
+    def adjust(self,hand,t,error,blob,speed,jaw,rot,dest,stable,eligible):
+        if (not stable or jaw>=.45 or speed>=.01 or blob is None
+                or not np.isfinite(np.r_[error,blob,jaw,speed]).all()):
+            self.frames=[]
+            return dest
+        if self.start is None:
+            self.frames=(self.frames+[np.r_[t,error,blob,speed,jaw]])[-3:]
+            features=intercept_window(self.frames)
+            if features is None or eligible:return dest
+            prediction=float(features@CLOSING_ERROR)
+            self.start=t
+            if -4.<=prediction<0. or abs(prediction)>10.:return dest
+            # Command lag leaves only a fraction of the requested offset
+            # before finger closure. Retain the usual servo, workspace, speed
+            # and camera checks. No yaw, base or gripper command is modified.
+            self.offset=float(np.clip(1.30*(prediction-CENTER_MM),-5.,6.)*.001)
+            hand.record(t,'open-hand correction',prediction_mm=prediction,
+                        requested_mm=1000*self.offset,initial=error.tolist(),wrist=blob.tolist())
+        if self.offset==0. or not 0<=t-self.start<60:return dest
+        if (not 40<blob[0]<70 or not 33<blob[1]<76 or blob[2]<250 or
+                abs(error[1])>.035 or error[0]>.006 or error[0]<-.065):return dest
+        return np.clip(dest+rot[:,1]*self.offset,hand.lo,hand.hi)
+
+
 class Guided(Sponge):
     """Use TRAIN grasp-frame offsets and retain live wrist veto and measured lift."""
     def __init__(self,track):
@@ -197,6 +251,11 @@ class Guided(Sponge):
         angle_error=float((R.from_matrix(wrist).inv()*R.from_matrix(rot)).magnitude())
         if not stable or distance>.048 or angle_error>.19:
             dest[2]=max(float(dest[2]),self.high)
+        if getattr(policy,'preshape',False):
+            if not hasattr(self,'open_hand'):self.open_hand=OpenHand()
+            error=wrist.T@(target-position)-self.track.offset
+            dest=self.open_hand.adjust(self,t,error,blob,speed,z,rot,dest,
+                stable and distance<.058 and angle_error<.19,policy.close>0)
         prior=R.from_quat(old[10:14])
         delta=(prior.inv()*R.from_matrix(rot)).as_rotvec()
         ratio=min(.20,.10/max(np.linalg.norm(delta),1.e-8))
