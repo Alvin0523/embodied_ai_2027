@@ -175,16 +175,81 @@ def approach_reference(samples,t):
     return lead if .0025<lead<.0042 else None
 
 
+def released_transient(samples,now,retreat,age,baseline,reference):
+    """Check for brief compression that reversed during full withdrawal.
+
+    Measured negative jaw excursions can return to the original unloaded
+    aperture. Persistent load changes, a positive slip, a supported hold,
+    missing observations or an unknown free-space wrist bias veto a retry.
+    Clearance and body motion are checked by the caller before alignment.
+    """
+    if (reference is None or not .0025<reference<.0042 or not 0<=age<28
+            or age%4 or not 24<=now-retreat<=260 or (now-retreat)%4
+            or not np.isfinite(baseline)):return False
+    n=1+(now-retreat)//4
+    if len(samples)<n:return False
+    window=samples[-n:]
+    if not all(x.get('fresh') and x.get('aligned') and x.get('state')=='held'
+               and x.get('detection') is not None for x in window):return False
+    a=np.array([[x.get('tick',np.nan),x.get('angle',np.nan)] for x in window],float)
+    if (not np.isfinite(a).all() or not np.all(np.diff(a[:,0])==4)
+            or not np.all((a[:,1]>.85)&(a[:,1]<1.665))):return False
+    delta=a[:,1]-baseline
+    return bool(-.008<delta[0]<-.005 and np.max(np.abs(delta))<.009
+                and np.ptp(delta[-6:])<.00035 and np.max(np.abs(delta[-6:]))<.0015)
+
+
+def quiet_press(f,history,samples):
+    """Look for a retained but unloaded sponge during a full final press.
+
+    Compare wrist image displacement and area to the free approach, and
+    finger linkage strain to both the approach and the withdrawn hand.
+    Call once, 44 ticks after the original retreat, with completed windows.
+    """
+    ref=f.get('initial_offset')
+    d=f.get('deflection')or{}
+    u=f.get('unloading')or{}
+    c,r=f.get('contact'),f.get('retreat')
+    if (f.get('face')!='y_pos' or f.get('reason')!='dwell' or f.get('prior_press')
+            or ref is None or not .0025<ref<.0042 or f.get('link_support') is not None
+            or not d or not u or u.get('supported',True)
+            or not 0.<=d.get('span',1.)<.004 or not -.01<u.get('end',1.)<.002
+            or c is None or r is None or not 32<=r-c<=56 or (r-c)%4):return False
+    n=(r+44-c+40)//4+1
+    if len(history)<n or len(samples)<n:return False
+    a=np.asarray(list(history)[-n:],float)
+    newest=samples[-n:]
+    if (a.shape!=(n,7) or not np.isfinite(a).all() or not np.all(a[:,-1]==1)
+            or not np.array_equal(a[:,0],np.arange(c-40,r+45,4))
+            or not all(x.get('fresh') and x.get('aligned') and x.get('state')=='held'
+                       and x.get('detection') is not None for x in newest)):return False
+    b=np.array([[x.get('tick',np.nan),*x['detection']] for x in newest],float)
+    if (b.shape!=(n,4) or not np.isfinite(b).all() or not (b[:,3]>0).all()
+            or not np.all(np.diff(b[:,0])==4)):return False
+    t=a[:,0]
+    early=t<=c-28
+    during=(t>=c)&(t<=r)
+    late=(t>=r+8)&(t<=r+24)
+    marker=np.median(b[during,2:],axis=0)-np.median(b[early,2:],axis=0)
+    joint=np.column_stack((a[:,1]-a[:,5],a[:,3]+a[:,4]))
+    bias=(np.median(joint[early],axis=0)+np.median(joint[late],axis=0))*.5
+    flex=np.median(joint[during],axis=0)-bias
+    return bool(np.all(np.abs(marker)<[.5,15.]) and np.all(np.abs(flex)<[.000012,.000004]))
+
+
 def steady_reference(f,body_step,xy_lag,withdrawn):
     """Only interpret a stable residual in fully unloaded space.
 
     Preserve all contact and grip limits. After at least 80 ticks of settling,
     compare the motionless arm to its own pre-approach reading. No approach
-    without a valid reference and a weak response from both sensors.
+    without a valid reference and either a weak press or a verified return
+    to the free jaw aperture following a short pressure withdrawal.
     """
     prior=f.get('prior_press')or{}
     ref=f.get('initial_offset')
-    if (prior.get('reason')!='dwell' or not f.get('weak_contact') or ref is None
+    verified=((prior.get('reason')=='dwell' and f.get('weak_contact')) or
+              (prior.get('reason')=='pressure limit' and f.get('load_returned')))
+    if (not verified or ref is None
             or not .0025<ref<.0042 or not 0<=body_step<.001 or not 0<=xy_lag<.006
             or not .070<withdrawn<.174 or f.get('retry_align') is None):return False
     samples=f.get('settling',[])[-5:]
@@ -250,6 +315,10 @@ class WristCheck(Retest):
                 or not np.isfinite(np.r_[p,lag,self.body_step,sample['angle'],self.load]).all()
                 or np.linalg.norm(lag[:2])>=.006 or abs(lag[2])>=.020
                 or abs(self.load-sample['angle'])>=.022):return False
+        if getattr(self,'touch_feedback',False):
+            if not released_transient(self.gate.samples,t,f['retreat'],f['retreat']-f['contact'],
+                                      self.side_load,f.get('initial_offset')):return False
+            f['load_returned']=True
         f['rearm_limit']=t
         self.start(t,p)
         return self.phase=='align' and self.halt is None and bool(f.get('prior_press'))
@@ -358,7 +427,7 @@ class WristCheck(Retest):
         # the wall. Reaching a global depth alone does not identify force.
         if getattr(self,'link_check',False) and f.get('link_support') is not None:return False
         if getattr(self,'calibrated_retry',False):
-            f['weak_contact']=possible_miss(f)
+            f['weak_contact']=possible_miss(f) or bool(f.get('quiet_press'))
             if f['weak_contact'] and getattr(self,'settle_entry',False):
                 # Persistent bending and a concurrent release of the finger
                 # linkage corroborate contact even with little jaw travel.
@@ -458,6 +527,8 @@ class WristCheck(Retest):
                         if getattr(self,'link_check',False):
                             f['link_support']=loaded_fingers(self.link_window,f.get('contact'),f['retreat'])
                             f['avoided_retry']=bool(f['link_support'] is not None and result['weak_bend'])
+                            if calibrated and getattr(self,'touch_feedback',False):
+                                f['quiet_press']=quiet_press(f,self.finger_window,self.gate.samples)
         row=super().advance(t,p,local,target,sample)
         if (calibrated and self.phase=='approach' and self.faces and
                 self.faces[-1]['face']=='y_pos' and self.faces[-1].get('approach')==t

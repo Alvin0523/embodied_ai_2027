@@ -48,6 +48,8 @@ try:
         if hasattr(selected,'release_guard'):
             for state in (a,b):
                 assert state.later.brake_margin==selected.brake_margin
+                if hasattr(selected,'touch_feedback'):
+                    assert state.touch_feedback==selected.touch_feedback
                 if hasattr(selected,'landing'):
                     assert state.later.landing==selected.landing
                 if hasattr(selected,'preshape'):
