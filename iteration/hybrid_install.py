@@ -224,6 +224,68 @@ class Withdrawal:
         return 'unload_open'
 
 
+# Fit with feedback_landing_fit on earlier placement telemetry. The inputs
+# describe the approach, with no release or assessment information.
+APPROACH_MEAN=np.array([.025793111,1.599170519,-.001718027,-.014052091,-.002224361,.00045429])
+APPROACH_SCALE=np.array([.007740218,.011358836,.009770391,.002852666,.004799909,.005904832])
+APPROACH_FIT=np.array([-.164807976,.283079174,-.26147091,-.221651366,.302968967,.170493937,1.188452455])
+
+
+def early_cross(history,above,actual):
+    if len(history)<4:return None
+    a=history[-4:]
+    t=a[-1]['tick']
+    if (not all(q['phase']=='lower' and q['tick']==t+4*(i-3) for i,q in enumerate(a))
+            or not .075<=above<.098 or len(actual)!=2):return None
+    r=np.asarray([[q['tip'][2],q['lag'],q['grip'],q['error'],q['xy']]for q in a],float)
+    if not (np.isfinite(r).all() and np.isfinite(actual).all()
+            and 1.30<min(r[:,2])<=max(r[:,2])<1.665
+            and .002<r[-1,1]<.080 and np.max(r[:,3])<.10 and
+            np.linalg.norm(actual)<.044 and r[-1,4]<.045):return None
+    x=r[-1]
+    return np.r_[x[1],x[2],x[2]-r[0,2],x[0]-r[-2,0],actual]
+
+
+def landing_risk(x):
+    scaled=np.clip((x-APPROACH_MEAN)/APPROACH_SCALE,-4.,4.)
+    return float(1./(1.+np.exp(np.r_[scaled,1.]@APPROACH_FIT)))
+
+
+class Landing:
+    """Reduce only the downward request as the gripper meets resistance."""
+    def __init__(self):
+        self.checked=False
+        self.start=None
+        self.previous=None
+        self.risk=None
+
+    def step(self,history,above,residual,amount,step):
+        if not history or not np.isfinite([above,amount,step]).all() or step<=0:return amount
+        row=history[-1]
+        t=row['tick']
+        if not self.checked and above<.098:
+            self.checked=True
+            x=early_cross(history,above,residual)
+            if x is None:return amount
+            self.risk=landing_risk(x)
+            row['landing_risk']=self.risk
+            if self.risk<.44:return amount
+            self.start=t
+            self.previous=t-4
+        if self.start is None:return amount
+        if (not 0<=t-self.start<16 or t-self.previous!=4 or row['phase']!='lower'
+                or not .060<above<.098 or amount>=0. or not .010<row['lag']<.078
+                or not 1.30<row['grip']<1.665 or not row['error']<.10
+                or not row['xy']<.043 or not np.linalg.norm(residual)<.044):
+            self.start=None
+            return amount
+        # Bound the duration, leave the hand closed and request no additional
+        # downward travel while position error exceeds two normal steps.
+        allowed=min(.5*step,max(0.,2.*step-row['lag']))
+        self.previous=t
+        return max(amount,-allowed)
+
+
 class MountCompliance:
     """Relieve a loaded wrist that is rotating over the edge of the mount.
 
@@ -599,6 +661,17 @@ class Install:
             # Avoid building up an upward request when FK lags the gripper.
             if rise_step>0:rise_step=min(rise_step,max(0.,lag+.072))
             elif lower:rise_step=max(rise_step,min(0.,lag-.078))
+        if (lower and getattr(self,'landing',False) and not contact and self.placement is not None
+                and self.placement.adjusted and self.release_check.started is None
+                and self.contact_probe.start is None and self.placement.samples
+                and self.placement.samples[-1]['tick']==self.t):
+            fresh=self.placement.samples[-1]
+            residual=np.subtract(fresh['target'],fresh['estimated'])[:2]
+            before_step=rise_step
+            if not hasattr(self,'landing_check'):self.landing_check=Landing()
+            rise_step=self.landing_check.step(self.log,-d[2],residual,rise_step,p['lower_step'])
+            if rise_step>before_step:
+                self.log[-1]['landing_saved_m']=float(rise_step-before_step)
         cmdtip[2]+=rise_step
         if (lower and self.release_check.mode=='early' and self.placement is not None
                 and self.peak-tip[2]>=p['min_fall'] and self.release_check.started is None):
