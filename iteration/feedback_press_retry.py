@@ -98,6 +98,7 @@ class UnloadedPitch:
         self.rotation=None
         self.total=0.
         self.last_tick=t-4
+        self.z_lag=None
 
     def command(self,owner,w,previous,row,t,frame,local,point,now,goal,lag,angle):
         def reject(reason):
@@ -113,9 +114,19 @@ class UnloadedPitch:
         if self.rotation is None:
             # The last retreat set-point can be 13 mm behind the measured tip.
             # First let the arm follow it before interpreting any pitch change.
-            self.atrest=self.atrest+1 if lag<.006 and motion<.0015 else 0
+            offset=frame@(previous[7:10]-local)
+            z=float(offset[2])
+            # The extended wrist can hold a stationary vertical offset.
+            # Require the same two settled measurements, with a tighter
+            # horizontal error and very little change in vertical load.
+            stationary=(self.z_lag is not None and .006<=lag<.009
+                and np.linalg.norm(offset[:2])<.004 and .005<z<.008
+                and abs(z-self.z_lag)<.00015 and motion<.0012 and angle<.020)
+            self.z_lag=z
+            self.atrest=self.atrest+1 if (lag<.006 and motion<.0015) or stationary else 0
             if self.atrest<2:
-                owner.log.append(dict(tick=t,action='settling',motion=motion,lag=lag))
+                owner.log.append(dict(tick=t,action='settling',motion=motion,lag=lag,
+                                      xy=float(np.linalg.norm(offset[:2])),z=z,ready=self.atrest))
                 if t-self.start>=24:return reject('withdrawal still moving')
                 return previous.copy()
             self.rotation=now.copy()

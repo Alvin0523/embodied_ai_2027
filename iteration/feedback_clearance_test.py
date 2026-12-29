@@ -81,6 +81,7 @@ def math_checks():
 def check_plan():
     base={r['scene']:r for r in plan_for('whole-verified')}
     plan=plan_for('whole-clearance')
+    assert plan_for('whole-pivot')==plan
     for k in range(10):assert cases(plan,k)==(2*k,2*k+1)
     assert len(plan)==len(base)==20
     for r in plan:assert dict(base[r['scene']],finger_clearance=True)==r
@@ -138,7 +139,47 @@ def measured_response(tracking=True,loss=False,slip=False):
         assert out is fallback and p.phase=='exit'
 
 
+def support_offset(fault=None):
+    # Hold the actual request constant until the first commanded increment.
+    # All readings after the increment belong to a different policy.
+    from feedback_press_retry import UnloadedPitch
+    d=H/'whole-clearance/103453/0'
+    history=read(d/'handoff.json')['press_retry']
+    stamp=next(r['tick'] for r in history if r['action']=='free_start')
+    assert history[-1]['action']=='withdrawal still moving'
+    assert history[-1]['total']==0.
+    with np.load(d/'robot.npz') as saved:
+        seq={k:saved[k]for k in ('q','p','r','prev')}
+    owner=Again()
+    for t in range(stamp,stamp+28,4):
+        i=t//4
+        obs=dict(joint_pos=seq['q'][i],eef_pos=seq['p'][i],eef_quat=seq['r'][i])
+        tip,local,_,frame=_measured(obs)
+        if t==stamp:ctrl=UnloadedPitch(stamp,tip[1])
+        prev=seq['prev'][i].copy()
+        if fault=='lateral':local=local+frame.T@[0.,.008,0.]
+        if fault=='rising' and t>=stamp+20:local=local+frame.T@[0.,0.,.0004]
+        now=R.from_quat(obs['eef_quat'][1]).as_matrix()
+        goal=R.from_quat(prev[10:14])
+        desired=frame@goal.as_matrix()*[1.,-1.,-1.]
+        lag=np.linalg.norm(prev[7:10]-local)
+        angle=R.from_matrix(now.T@desired).magnitude()
+        if fault=='tracking':angle=.024
+        fallback=prev.copy()
+        fallback[7]-=.004
+        out=ctrl.command(owner,None,prev,fallback,t,frame,local,tip[1],now,goal,lag,angle)
+        if owner.closed:break
+        if ctrl.total>0.:break
+    if fault:
+        assert owner.closed and ctrl.total==0. and out is fallback,fault
+    else:
+        assert not owner.closed and ctrl.total==.005 and t==stamp+24
+        assert np.linalg.norm(out[7:10]-prev[7:10])<.001051
+        print('Measured vertical support permitted first 5 mrad request at',t)
+
+
 if __name__=='__main__':
+    for fault in (None,'lateral','rising','tracking'):support_offset(fault)
     measured_response()
     measured_response(tracking=False)
     measured_response(loss=True)
