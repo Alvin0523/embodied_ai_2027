@@ -58,6 +58,7 @@ class Profile:
     touch_feedback: bool = False
     expert_descent: bool = False
     placement_envelope: bool = False
+    focus_lid: bool = False
 
     def __post_init__(self):
         if self.wall not in ("corridor", "retain", "edge", "incline", "withdraw", "relief", "bridge", "egress",
@@ -67,7 +68,7 @@ class Profile:
             raise ValueError("unknown posture controller")
         if self.approach_planner not in (None,"grasp","center","place","pocket"):
             raise ValueError("unknown reach planner")
-        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.settle_entry,self.supported_clearance,self.post_release,self.soft_mount,self.shift_approach,self.grip_alignment,self.glide,self.preshape,self.landing,self.touch_feedback,self.expert_descent,self.placement_envelope)):
+        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.settle_entry,self.supported_clearance,self.post_release,self.soft_mount,self.shift_approach,self.grip_alignment,self.glide,self.preshape,self.landing,self.touch_feedback,self.expert_descent,self.placement_envelope,self.focus_lid)):
             raise ValueError("boolean options required")
         if self.preshape and self.approach_planner!='pocket':
             raise ValueError('open-hand correction requires a calibrated sponge approach')
@@ -170,6 +171,8 @@ def _activate(m, profile):
     memory(m, "calibrated")
     track(m, False)
     lid(m)
+    if profile.focus_lid:
+        m.guard.enable_focus()
     m.wrist = WristFeedback(m.wrist, False)
     m.spatial = Refine(m.spatial, "project")
     m.spatial = Field(m.spatial, 0, 16, .0)

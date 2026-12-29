@@ -187,7 +187,8 @@ def trial(i):
         return str(x)
     retry=getattr(agent,'retry',None)
     extra=dict(seat_reference=getattr(agent,'seat_reference',None),park_events=getattr(getattr(agent.wipe,"parker",None),"events",[]),
-               park_log=getattr(getattr(agent.wipe,"parker",None),"log",[]),drop=getattr(drop,'events',[]),shaft=getattr(agent.wipe,'shaft_log',[]),lid_events=getattr(lid,'events',[]),lid_samples=getattr(lid,'samples',[]),under=getattr(opener,'log',[]),turns=getattr(agent.wipe,'turn_log',[]),recovery=getattr(retry,'log',[]),prior_attempts=getattr(retry,'attempts',[]),
+               park_log=getattr(getattr(agent.wipe,"parker",None),"log",[]),drop=getattr(drop,'events',[]),shaft=getattr(agent.wipe,'shaft_log',[]),lid_events=getattr(lid,'events',[]),
+               focus_events=getattr(getattr(policy,'guard',None),'focus_events',[]),lid_samples=getattr(lid,'samples',[]),under=getattr(opener,'log',[]),turns=getattr(agent.wipe,'turn_log',[]),recovery=getattr(retry,'log',[]),prior_attempts=getattr(retry,'attempts',[]),
                tracking=getattr(getattr(f,'_hybrid_track',None),'events',[]),
                corrections=getattr(f.sponge,'audit',[]),confirmed=agent.confirmed,block=agent.block,permission=f.allow_tick,close=f.close_tick,
                start=agent.start,finish=f.log,seat=getattr(f.seat,'log',[]),
