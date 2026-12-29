@@ -108,6 +108,7 @@ class Chain:
                             self.wipe.side_factory.verify_unload=getattr(self,'verify_unload',False)
                             self.wipe.side_factory.retry_after_pressure=getattr(self,'retry_after_pressure',False)
                             self.wipe.side_factory.settle_entry=getattr(self,'settle_entry',False)
+                            self.wipe.side_factory.glide=getattr(self,'glide',False)
                             self.wipe.side_factory.calibrated_retry=getattr(self,'calibrated_retry',False)
                         if getattr(self,'early_descent',False) or getattr(self,'wrist_response',False):
                             from feedback_downstroke import bind as descend

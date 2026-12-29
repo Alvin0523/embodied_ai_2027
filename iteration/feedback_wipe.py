@@ -74,6 +74,34 @@ def free_moving(face,readings,progress,speed,lag,shift):
     return bool(face=='y_neg' and len(readings)==5 and min(progress,speed)>.0009
                 and abs(lag)<.004 and shift<.0035 and np.ptp(readings[:,2])<.0005)
 
+def advancing_unloaded(readings,samples):
+    """Check motion over five consecutive commands with six consistent grip readings."""
+    if len(samples)<6 or len(readings)!=5:return False
+    r=samples[-6:]
+    if not all(v.get('fresh') and v.get('aligned') and v.get('state')=='held'
+               and v.get('detection') is not None for v in r):return False
+    g=np.asarray([(v.get('tick',np.nan),v.get('angle',np.nan)) for v in r],float)
+    m=np.asarray(readings,float)
+    if m.shape!=(5,3) or not np.isfinite(m).all() or not np.isfinite(g).all():return False
+    speed,lag,shift=m.T
+    return bool(np.all(np.diff(g[:,0])==4) and np.ptp(g[:,1])<.00018 and
+                speed.min()>.00033 and np.median(speed)>.00052 and speed[-1]>.00042 and
+                .003<lag.min() and lag.max()<.0075 and np.max(np.abs(shift))<.003)
+
+
+def defer_touch(face,t,depth,readings,samples):
+    """Only continue normal free travel while the contact evidence is a static bias."""
+    if (face['face']!='y_pos' or face.get('prior_press') or face.get('approach') is None
+            or not 20<=t-face['approach']<500 or not .218<depth<.295
+            or not 0<=t-face.get('glide_start',t)<124
+            or not 0<=depth-face.get('glide_depth',depth)<.025
+            or not advancing_unloaded(readings,samples)):return False
+    face.setdefault('glide_start',t)
+    face.setdefault('glide_depth',depth)
+    face.update(glide_last=t,glide_rejections=face.get('glide_rejections',0)+1)
+    return True
+
+
 def steady_surface(history):
     # Require sustained resistance, a stationary tip and an undisturbed
     # grip over more than half a second. Never initiate a press from here.
@@ -129,6 +157,9 @@ class ContactSides(AdaptiveSides):
                         (shallow(f['face'],depth,progress,speed,lag,shift) or
                          (getattr(self,'sense_plateau',False) and depth<.30 and
                           free_moving(f['face'],data,progress,speed,lag,shift))))
+                if (not moving and getattr(self,'glide',False) and t-self.stage<500 and
+                        defer_touch(f,t,depth,data,self.gate.samples)):
+                    moving=True
                 if moving:f['moving_rejected']=f.get('moving_rejected',0)+1
                 if moving or (not seen and shift<.003 and lag<.0085):
                     self.phase='approach'
