@@ -44,6 +44,7 @@ class Later:
             self.install.release_check.mode=getattr(self,'release_guard',None)
             self.install.soft_mount=getattr(self,'soft_mount',False)
             self.install.landing=getattr(self,'landing',False)
+            self.install.expert_descent=getattr(self,'expert_descent',False)
             self.install.post_release=getattr(self,'post_release',False)
             self.tag(t,'replacement carry')
         if self.install.failed is not None:return c.stop(t,self.install.reason)

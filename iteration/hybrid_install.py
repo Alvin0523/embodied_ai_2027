@@ -224,6 +224,72 @@ class Withdrawal:
         return 'unload_open'
 
 
+# Requested downstroke versus observed height relative to the old part's
+# grasp. The demonstration summary and risk model are reproducible using
+# feedback_descent_fit. No held-out or simulated state enters this action.
+DESCENT_HEIGHT=np.array([0.05,0.06,0.07,0.08,0.09,0.098,0.11,0.123])
+DESCENT_STEP=np.array([0.00513118505,0.00563824223,0.0056515336,0.00703758048,0.00822144747,0.00803422928,0.00881052017,0.00954169035])
+DESCENT_MEAN=np.array([1.60108991243,-0.0005056356,0.00474015547,0.02211234559,0.00031519488,0.01539470549,0.00192895316,-0.00226380838])
+DESCENT_SCALE=np.array([0.00310854411,0.00287919257,0.00140266644,0.00124399768,0.00102043304,0.00067893186,0.00075768329,0.00086942312])
+DESCENT_COEF=np.array([-0.42182620809,-0.19973946975,-0.46748806062,-0.21526716488,0.03591176893,-0.14640389112,-0.24001035245,0.37333941,-0.79401531454])
+
+
+def descent_features(history,h,residual):
+    """Four public measurements ending before the final descent."""
+    if len(history)<4 or not .098<=h<.123 or len(residual)!=2:return
+    a=history[-4:]
+    t=a[-1]['tick']
+    if not all(v['phase']=='lower' and v['tick']==t+4*(i-3)
+               and v.get('wrist_lead_xy') is not None for i,v in enumerate(a)):return
+    b=np.asarray([[v['grip'],v['lag'],v['error'],v['xy'],v['tip'][2],
+                   *v['wrist_lead_xy']] for v in a],float)
+    if (b.shape!=(4,7) or not np.isfinite(b).all() or not np.isfinite(residual).all()
+            or not 1.30<b[:,0].min()<=b[:,0].max()<1.665
+            or b[:,2].max()>=.100 or b[-1,3]>=.045 or np.linalg.norm(residual)>=.044
+            or not .003<b[-1,1]<.075 or not .003<b[-2,4]-b[-1,4]<.029):return
+    return np.r_[b[-1,0],residual,b[-1,1],b[-1,0]-b[0,0],b[-2,4]-b[-1,4],b[-1,5:]-b[0,5:]]
+
+
+def descent_risk(x):
+    a=np.clip((x-DESCENT_MEAN)/DESCENT_SCALE,-4.,4.)
+    return float(1./(1.+np.exp(-np.r_[a,1.]@DESCENT_COEF)))
+
+
+class ExpertDescent:
+    """Slow a risky approach toward the demonstrated median before contact."""
+    def __init__(self):
+        self.checked=False
+        self.begin=None
+        self.previous=None
+
+    def step(self,history,h,residual,amount,step):
+        if not history or not np.isfinite([h,amount,step]).all() or step<=0:return amount
+        row=history[-1]
+        t=row['tick']
+        if not self.checked and h<DESCENT_HEIGHT[-1]:
+            self.checked=True
+            x=descent_features(history,h,residual)
+            if x is None:return amount
+            risk=descent_risk(x)
+            row['descent_risk']=risk
+            if risk<.50:return amount
+            self.begin=t
+            self.previous=t-4
+        if self.begin is None:return amount
+        if (t!=self.previous+4 or not 0<=t-self.begin<48 or row['phase']!='lower'
+                or not DESCENT_HEIGHT[0]<=h<DESCENT_HEIGHT[-1] or amount>=0.
+                or not 1.30<row['grip']<1.665 or not .001<row['lag']<.078
+                or not 0.<=row['xy']<.043 or not 0.<=row['error']<.10
+                or not np.linalg.norm(residual)<.044):
+            self.begin=None
+            return amount
+        self.previous=t
+        # Only reduce the next vertical command, only on the original
+        # approach. Release support, probe and motion checks are unchanged.
+        cap=min(step,float(np.interp(h,DESCENT_HEIGHT,DESCENT_STEP)))
+        return max(amount,-cap)
+
+
 # Fit with feedback_landing_fit on earlier placement telemetry. The inputs
 # describe the approach, with no release or assessment information.
 APPROACH_MEAN=np.array([.025793111,1.599170519,-.001718027,-.014052091,-.002224361,.00045429])
@@ -486,6 +552,8 @@ class Install:
         radius=float(np.linalg.norm(d[:2]))
         self.log.append(dict(tick=self.t,phase=self.stage,tip=tip.tolist(),lag=float(lag),error=err,
                              grip=g,xy=radius))
+        if getattr(self,'expert_descent',False) and self.release is None:
+            self.log[-1]['wrist_lead_xy']=(basis@(out[7:10]-local))[:2].tolist()
         if self.t-self.cut>1680:return self._stop('installation timeout')
         if abs(lag)>.10 or err>.125 or np.linalg.norm(tips[0]-tip)<.23:
             return self._stop('installation clearance or tracking')
@@ -661,17 +729,21 @@ class Install:
             # Avoid building up an upward request when FK lags the gripper.
             if rise_step>0:rise_step=min(rise_step,max(0.,lag+.072))
             elif lower:rise_step=max(rise_step,min(0.,lag-.078))
-        if (lower and getattr(self,'landing',False) and not contact and self.placement is not None
+        if (lower and (getattr(self,'landing',False) or getattr(self,'expert_descent',False))
+                and not contact and self.placement is not None
                 and self.placement.adjusted and self.release_check.started is None
                 and self.contact_probe.start is None and self.placement.samples
                 and self.placement.samples[-1]['tick']==self.t):
             fresh=self.placement.samples[-1]
             residual=np.subtract(fresh['target'],fresh['estimated'])[:2]
             before_step=rise_step
-            if not hasattr(self,'landing_check'):self.landing_check=Landing()
+            earlier=getattr(self,'expert_descent',False)
+            if not hasattr(self,'landing_check'):
+                self.landing_check=ExpertDescent() if earlier else Landing()
             rise_step=self.landing_check.step(self.log,-d[2],residual,rise_step,p['lower_step'])
             if rise_step>before_step:
-                self.log[-1]['landing_saved_m']=float(rise_step-before_step)
+                field='descent_saved_m' if earlier else 'landing_saved_m'
+                self.log[-1][field]=float(rise_step-before_step)
         cmdtip[2]+=rise_step
         if (lower and self.release_check.mode=='early' and self.placement is not None
                 and self.peak-tip[2]>=p['min_fall'] and self.release_check.started is None):
