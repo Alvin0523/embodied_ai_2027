@@ -191,6 +191,9 @@ class Near:
         if (pressure is None or pressure.halt is not None or agent.failed is not None or
             pressure.phase not in ('wall','dwell','exit') or not _fresh(sample)
             or not agent.gate.retained() or abs(sample['angle']-pressure.load)>.065):return a
+        if getattr(self,'keep_unloaded_pose',False) and pressure.phase in ('wall','dwell'):
+            # Reorientation was measured in free space. Do not reverse it on the retry.
+            return a
         if self.hold_on_load and pressure.phase in ('wall','dwell'):
             # Only the rearmed second press can reach this branch. Keep the
             # normal request and stop tilting once the pad has taken load.

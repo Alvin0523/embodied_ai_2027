@@ -94,6 +94,7 @@ class Chain:
                             dep.progress=Progress(dep.log)
                         if getattr(self,'surface_checks',False):
                             self.wipe.press_retry.pitch_enabled=True
+                            self.wipe.press_retry.finger_clearance=getattr(self,'finger_clearance',False)
                             self.wipe.press_retry.review_slide=getattr(self,'review_slide',False)
                             self.wipe.floor_response.delayed=True
                         if getattr(self,'wrist_response',False):

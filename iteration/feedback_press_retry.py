@@ -59,10 +59,99 @@ def pitch_start(q,released,forward,actual,requested):
                 .54<=actual<.60 and .54<=requested<.60 and abs(actual-requested)<.030)
 
 
+def little_link_response(history,origin):
+    """Exclude grasps with delayed finger loading as the first press ends."""
+    a=np.asarray(history,dtype=float)
+    if a.ndim!=2 or a.shape[1]!=5:return False
+    a=a[(a[:,0]>=origin-32)&(a[:,0]<=origin+56)]
+    if (len(a)!=23 or not np.all(a[:,0]==np.arange(origin-32,origin+57,4))
+            or not np.isfinite(a).all() or not np.all(a[:,-1]==1)):return False
+    # Subtract the pre-contact linkage position separately for each finger.
+    link=a[:,1:4]
+    load=np.linalg.norm(link-np.median(link[:4],axis=0),axis=1)
+    return bool(np.median(load[8:12])<.002 and np.max(load[-5:])<.004)
+
+
+def free_pitch_posture(q,actual,request):
+    """Extended elbow with little remaining outward wrist travel."""
+    a,b,c,d=q[[54,60,62,64]]
+    return bool(-.65<a<.40 and 2.15<b<2.88 and -.742<c<-.705 and abs(d)<.65
+                and .28<actual<.64 and .28<request<.68 and abs(actual-request)<.06)
+
+
+def pivot_about_world_y(goal,frame,step):
+    """Rotate around the observed wall tangent, retaining the commanded tip."""
+    if not 0.<=step<=.005:raise ValueError('pivot step')
+    old=goal.as_matrix()
+    increment=R.from_rotvec([0.,step,0.]).as_matrix()
+    target=frame.T@increment@frame@old
+    return R.from_matrix(target),.21*(target[:,0]-old[:,0])
+
+
+class UnloadedPitch:
+    """Small free-space correction, only after the ordinary withdrawal."""
+
+    def __init__(self,t,point):
+        self.start=t
+        self.last=point.copy()
+        self.atrest=self.ready=0
+        self.rotation=None
+        self.total=0.
+        self.last_tick=t-4
+
+    def command(self,owner,w,previous,row,t,frame,local,point,now,goal,lag,angle):
+        def reject(reason):
+            owner.finish(t,reason)
+            return row
+        if t-self.start>=60 or t-self.last_tick!=4:
+            return reject('pivot time limit')
+        self.last_tick=t
+        motion=float(np.linalg.norm(point-self.last))
+        self.last=point.copy()
+        if lag>=.021 or angle>=.105:
+            return reject('excess pivot lag')
+        if self.rotation is None:
+            # The last retreat set-point can be 13 mm behind the measured tip.
+            # First let the arm follow it before interpreting any pitch change.
+            self.atrest=self.atrest+1 if lag<.006 and motion<.0015 else 0
+            if self.atrest<2:
+                owner.log.append(dict(tick=t,action='settling',motion=motion,lag=lag))
+                if t-self.start>=24:return reject('withdrawal still moving')
+                return previous.copy()
+            self.rotation=now.copy()
+            self.origin=point.copy()
+        observed=R.from_matrix(now@self.rotation.T).as_rotvec()
+        drift=float(np.linalg.norm(point-self.origin))
+        if drift>.004 or np.linalg.norm(observed[[0,2]])>.024 or not -.008<observed[1]<.036:
+            return reject('pivot drift')
+        step=float(np.clip(.020-self.total,0.,.005))
+        rotation,delta=pivot_about_world_y(goal,frame,step)
+        out=previous.copy()
+        out[7:10]+=delta
+        out[10:14]=rotation.as_quat()
+        if np.linalg.norm(delta)>.001051 or np.linalg.norm(out[7:10]-local)>.020:
+            return reject('pivot displacement')
+        self.total+=step
+        owner.spent=self.total
+        good=(step<1.e-6 and .008<observed[1]<.032 and motion<.0015 and
+              lag<.009 and angle<.080 and drift<.0035)
+        self.ready=self.ready+1 if good else 0
+        owner.log.append(dict(tick=t,action='free_pitch',step=step,observed=float(observed[1]),
+                              drift=drift,lag=lag,angle=angle,ready=self.ready))
+        if self.ready>=3:
+            w.near.keep_unloaded_pose=True
+            owner.rearm(w,t)
+        return out
+
+
 class Again:
     def __init__(self,*,pitch_retry=False):
         self.pitch_enabled=pitch_retry
         self.protect_retry=False
+        self.finger_clearance=False
+        self.free_pitch=None
+        self.links=[]
+        self.light=False
         self.review_slide=False
         self.observe_extra=False
         self.confirmed_slide=False
@@ -82,9 +171,35 @@ class Again:
         self.log.append(dict(tick=t,action=reason,total=self.spent))
         self.closed=True
 
+    def rearm(self,w,t):
+        # A second pass has to establish a NEW contact. The original
+        # observation may never satisfy the second handoff.
+        p=w.pressure
+        p.wall=p.wall_touch=None
+        p.phase='settle'
+        p.clear=p.age-24
+        p.press=p.still=p.good=w.settled=0
+        w.departure.since=None
+        w.departure.history.clear()
+        w._stage('unloaded_turn_complete')
+        self.rearmed=True
+        if self.protect_retry and w.near is not None:w.near.hold_on_load=True
+        self.finish(t,'rearm')
+
     def apply(self,w,obs,previous,row,sample):
         p=w.pressure
         t=w.diag
+        if (self.finger_clearance and p is not None and not self.closed and
+                p.phase in ('wall','dwell','exit') and w.sides is None):
+            q=obs['joint_pos']
+            valid=bool(sample['tick']==t and _fresh(sample) and sample['state']=='held'
+                       and w.gate.retained())
+            self.links.append((t,float(q[70]+q[72]),float(q[69]-q[76]),
+                               float(q[71]+q[75]),int(valid)))
+            self.links=self.links[-32:]
+            if p.wall_touch is not None and p.age-4-p.wall_touch==56:
+                self.light=little_link_response(self.links,t-56)
+                if self.flag:self.log.append(dict(tick=t,action='finger_load',weak=self.light))
         # Re-establish the original free-space Z reference once. An unloaded
         # wrist can be tracking below it. Never inherit the old X/Y target.
         if self.rearmed and p is not None and p.phase=='wall':
@@ -159,6 +274,18 @@ class Again:
         if not clear:
             if self.started is not None:self.finish(t,'unload guard')
             return row
+        if self.finger_clearance and self.flag and self.light and w.near is not None:
+            pose=free_pitch_posture(q,actual,request)
+            if (self.started is None and pose and .029<x<.055 and .040<left<.11
+                    and lag<.021 and angle<.105 and abs(w.near.total)<1.e-6):
+                self.started=t
+                self.free_pitch=UnloadedPitch(t,point)
+                self.log.append(dict(tick=t,action='free_start',retreat=x,remaining=left))
+            if self.free_pitch is not None:
+                if not (pose and x>.025 and left>.024 and abs(w.near.total)<1.e-6):
+                    self.finish(t,'pivot clearance')
+                    return row
+                return self.free_pitch.command(self,w,previous,row,t,frame,local,point,now,goal,lag,angle)
         if self.started is None:
             # The original roll needs its original flag. The two starts are disjoint.
             roll=self.flag and can_start(q,x,left,actual,request)
@@ -197,18 +324,7 @@ class Again:
         self.log.append(dict(tick=t,action='pitch' if self.pitch else 'roll',step=step,measured=actual,
                          requested=request,translation_lag=lag,shoulder=float(q[54])))
         if self.ready>=3 and self.spent>.010:
-            # A second pass has to establish a NEW contact. The original
-            # observation may never satisfy the second handoff.
-            p.wall=p.wall_touch=None
-            p.phase='settle'
-            p.clear=p.age-24
-            p.press=p.still=p.good=w.settled=0
-            w.departure.since=None
-            w.departure.history.clear()
-            w._stage('unloaded_turn_complete')
-            self.rearmed=True
-            if self.protect_retry and w.near is not None:w.near.hold_on_load=True
-            self.finish(t,'rearm')
+            self.rearm(w,t)
         return out
 
 
