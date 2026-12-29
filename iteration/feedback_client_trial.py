@@ -68,7 +68,7 @@ def exercise(spec,folder,run):
                  positive_entry=spec.get('positive_entry',False),
                  reach_forecast=spec.get('reach_forecast',False),
                  transport_forecast=spec.get('transport_forecast',False),brake_margin=spec.get('brake_margin',False),
-                 **{k:spec[k] for k in ('surface_checks','wrist_response','early_descent','review_slide','settle_retry','inward_reach','withdraw_progress','seat_rebound','verify_unload','finger_clearance','retry_after_pressure','free_roll','calibrated_retry','settle_entry','post_release','soft_mount','shift_approach','grip_alignment','glide','preshape','landing','touch_feedback','expert_descent') if k in spec})
+                 **{k:spec[k] for k in ('surface_checks','wrist_response','early_descent','review_slide','settle_retry','inward_reach','withdraw_progress','seat_rebound','verify_unload','finger_clearance','retry_after_pressure','free_roll','calibrated_retry','settle_entry','supported_clearance','post_release','soft_mount','shift_approach','grip_alignment','glide','preshape','landing','touch_feedback','expert_descent') if k in spec})
     assert spec['rng']==3982 and spec.get('late') and spec.get('ring')
     m=Metrics()
     start=time.monotonic()

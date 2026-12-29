@@ -47,6 +47,7 @@ class Profile:
     free_roll: bool = False
     calibrated_retry: bool = False
     settle_entry: bool = False
+    supported_clearance: bool = False
     post_release: bool = False
     soft_mount: bool = False
     shift_approach: bool = False
@@ -65,7 +66,7 @@ class Profile:
             raise ValueError("unknown posture controller")
         if self.approach_planner not in (None,"grasp","center","place","pocket"):
             raise ValueError("unknown reach planner")
-        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.settle_entry,self.post_release,self.soft_mount,self.shift_approach,self.grip_alignment,self.glide,self.preshape,self.landing,self.touch_feedback,self.expert_descent)):
+        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.settle_entry,self.supported_clearance,self.post_release,self.soft_mount,self.shift_approach,self.grip_alignment,self.glide,self.preshape,self.landing,self.touch_feedback,self.expert_descent)):
             raise ValueError("boolean options required")
         if self.preshape and self.approach_planner!='pocket':
             raise ValueError('open-hand correction requires a calibrated sponge approach')
@@ -91,7 +92,7 @@ class Profile:
             raise ValueError("choose only one adaptive descent")
         if (self.post_release or self.soft_mount or self.landing or self.expert_descent) and not (self.release_guard=='unwind' and self.insertion=='reactive'):
             raise ValueError("post-release recovery needs measured installation and release")
-        if ((self.free_roll or self.calibrated_retry or self.settle_entry or self.shift_approach or self.grip_alignment or self.glide) and
+        if ((self.free_roll or self.calibrated_retry or self.settle_entry or self.supported_clearance or self.shift_approach or self.grip_alignment or self.glide) and
                 not (self.wall=="verified" and self.surface_checks and self.wrist_response)):
             raise ValueError("calibrated wall recovery needs wrist and finger feedback")
         if self.touch_feedback and not (self.calibrated_retry and self.retry_after_pressure):
@@ -209,6 +210,7 @@ def _activate(m, profile):
     c.free_roll = profile.free_roll
     c.calibrated_retry = profile.calibrated_retry
     c.settle_entry = profile.settle_entry
+    c.supported_clearance = profile.supported_clearance
     c.shift_approach = profile.shift_approach
     c.grip_alignment = profile.grip_alignment
     c.glide = profile.glide

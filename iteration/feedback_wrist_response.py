@@ -290,6 +290,12 @@ def align_unload(f,elapsed,body_step,xy_lead,remaining):
 
 
 class WristCheck(Retest):
+    def verify_far_support(self):
+        # The dedicated check has no effect on the subsequent wall's
+        # free-space alignment, reference acquisition or retry criterion.
+        return (getattr(self,'supported_clearance',False) or
+                getattr(self,'settle_entry',False))
+
     def retry_cleared(self,t,p,lag,sample):
         """Use one new approach after an interrupted press and a full withdrawal.
 
@@ -298,7 +304,7 @@ class WristCheck(Retest):
         re-entry code also checks the wrist, jaw, floor and lateral bounds.
         No commanded force, speed or pressure threshold is increased.
         """
-        if (getattr(self,'settle_entry',False) and self.faces and
+        if (self.verify_far_support() and self.faces and
                 self.faces[-1]['face']=='x_neg'):
             return supported_exit(self,t,p,lag,sample)
         if (not getattr(self,'retry_after_pressure',False) or self.phase!='retreat'
@@ -470,7 +476,7 @@ class WristCheck(Retest):
 
     def advance(self,t,p,local,target,sample):
         self._finger_tick=sample['tick']
-        if (getattr(self,'settle_entry',False) and self.faces and
+        if (self.verify_far_support() and self.faces and
                 self.faces[-1]['face']=='x_neg' and self.phase in ('approach','contact')):
             if not hasattr(self,'far_load_samples'):self.far_load_samples=deque(maxlen=24)
             valid=bool(sample['fresh'] and sample['aligned'] and sample['state']=='held'

@@ -15,6 +15,13 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-supported':
+        rows=plan_for('whole-cleaning')
+        # These starts previously exposed opposite responses at the far
+        # wall. The ordering is only used by the evaluator.
+        early=(9874,5213,7272,9350,331,8365,3869,1393)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,supported_clearance=True) for r in rows]
     if key=='whole-descent':
         rows=plan_for('whole-touch')
         early=(7272,331,7745,4314,7458,1393,8365,5213,5532,3010)
@@ -725,7 +732,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-supported','whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -915,6 +922,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-supported':
+                log.write(f'\n### {stamp()} · Check a completed far-wall withdrawal separately\n\nJob {job} uses the adjusted pickup, progressive withdrawal and motion test of whole-cleaning. After an interrupted far-wall press, require the existing sustained support test and complete clearance, a retained grip and light residual load before moving to the last wall. Keep all pressure cutoffs and contact commands. No entry relief or other final-wall changes. Measure the actual handoff and subsequent wall and placement points. Up to {slots} GPUs.\n')
                 return
             if key=='whole-descent':
                 log.write(f'\n### {stamp()} · Follow demonstrated descent speed on high-risk placement approaches\n\nJob {job} retains the complete touch comparison. Change only the vertical request for a risky placement between 123 and 50 mm above the original grasp. Use measured wrist and grip history, the estimated part residual and median requested motion from the training demonstrations. No changes to gripper opening, clearance, supported release or success checks. Inspect all 20 starts for intervention, seat and closure. At launch the limit is {slots} GPUs.\n')

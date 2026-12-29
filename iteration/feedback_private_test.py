@@ -75,6 +75,8 @@ try:
                     assert state.free_roll==selected.free_roll
                 if hasattr(selected,'calibrated_retry'):
                     assert state.calibrated_retry==selected.calibrated_retry
+                if hasattr(selected,'supported_clearance'):
+                    assert state.supported_clearance==selected.supported_clearance
                 if hasattr(selected,'settle_entry'):
                     assert state.settle_entry==selected.settle_entry
                 if hasattr(selected,'retry_after_pressure'):
