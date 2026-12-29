@@ -79,6 +79,16 @@ def main():
     for i in range(10):assert cases(combined,i)==(2*i,2*i+1)
     Profile(wall='verified',wrist_response=True,surface_checks=True,glide=True,
             withdraw_progress=True,preshape=True,approach_planner='pocket')
+    recontact=plan_for('whole-recontact')
+    by_scene={r['scene']:r for r in combined}
+    assert len({r['scene'] for r in recontact})==len(by_scene)==20
+    for r in recontact:
+        assert r==dict(by_scene[r['scene']],calibrated_retry=True)
+        assert r['surface_checks'] and r['wrist_response'] and r['wallctl']=='verified'
+        assert not any(r.get(k) for k in ('retry_after_pressure','settle_entry','free_roll'))
+    for i in range(10):assert cases(recontact,i)==(2*i,2*i+1)
+    Profile(wall='verified',wrist_response=True,surface_checks=True,glide=True,
+            withdraw_progress=True,preshape=True,approach_planner='pocket',calibrated_retry=True)
     approach()
     clear()
 

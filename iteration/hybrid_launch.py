@@ -15,6 +15,13 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-recontact':
+        # Same policy for every start. Prioritize states with archived weak
+        # contact for the comparison. The participant never sees this order.
+        rows=plan_for('whole-cleaning')
+        early=(9874,7272,5213,591,4150,1495,3869,1393,2725,9350)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,calibrated_retry=True) for r in rows]
     if key=='whole-cleaning':
         rows=plan_for('whole-preshape')
         return [dict(r,glide=True,withdraw_progress=True) for r in rows]
@@ -708,7 +715,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -898,6 +905,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-recontact':
+                log.write(f'\n### {stamp()} · Test free-space wrist calibration after a weak final wipe\n\nJob {job} adds only the calibrated retry to the open-hand, withdrawal and final-wall checks. A single re-approach requires a weak wrist response, little finger displacement, measured clearance and a retained grasp. Match any stationary tracking bias to the same hand before its approach. Preserve all pressure and timing limits. Compare actual retries, recovered wall contacts and completed tasks against the same 20 starts. At launch the limit is {slots} GPUs.\n')
                 return
             if key=='whole-cleaning':
                 log.write(f'\n### {stamp()} · Carry the adjusted sponge grasp through first-wall withdrawal and the final wall\n\nJob {job} preserves the open-hand policy and adds two observation checks on the same 20 development starts. An incomplete withdrawal may continue only with recent, measured progress and secure grip. A last-wall approach may continue at normal limits while the tip is still advancing under a static jaw offset. Compare to the original lead and to the grasp change alone. Separate first-wall credit, complete wipes, placement and closure. At most {slots} GPUs.\n')
