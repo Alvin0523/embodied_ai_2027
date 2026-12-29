@@ -224,6 +224,57 @@ class Withdrawal:
         return 'unload_open'
 
 
+class MountCompliance:
+    """Relieve a loaded wrist that is rotating over the edge of the mount.
+
+    The desired XY and orientation stay fixed during relief. The correction
+    reduces only an existing vertical tracking error. It never opens the hand.
+    Any subsequent grasp release still needs the original support checks.
+    """
+    def __init__(self):
+        self.start=None
+        self.last=None
+        self.done=False
+        self.used=0.
+        self.initial=None
+
+    def step(self,history,above,angle,wrist,lead,delta,residual,fall,profile):
+        if self.done or len(history)<4:return None
+        active=self.start is not None
+        r=history[-4:]
+        q=r[-1]
+        t=q['tick']
+        if active:self.done=True
+        if not (all(x['phase']=='lower' and x['tick']==t+4*(i-3) for i,x in enumerate(r))
+                and np.isfinite(np.r_[above,angle,wrist,lead,delta,residual,fall]).all()
+                and fall>=profile['min_fall'] and .012<above<.065
+                and .025<q['xy']<.043 and 1.2<q['grip']<1.665
+                and .040<q['lag']<.091 and q['error']<.10
+                and np.linalg.norm(residual)<.045 and .10<angle<.40):
+            return None
+        direction=delta/max(1.e-8,np.linalg.norm(delta))
+        if not active:
+            if not (all(.025<x['xy']<.043 and .040<x['lag']<.091 and 1.2<x['grip']<1.665 for x in r)
+                    and np.ptp([x['tip'][2]for x in r])<.004
+                    and angle>=.17 and .060<=np.linalg.norm(lead)<=.14
+                    and lead@direction>=.05 and wrist@direction>=.020):return None
+            self.start=t
+            self.initial=np.asarray(q['tip'])
+        elif (t!=self.last+4 or t-self.start>=56
+                or np.linalg.norm(self.initial-q['tip'])>.015
+                or lead@direction<.015 or wrist@direction<0.):return None
+        self.last=t
+        # Use the demonstrated step scale. Leave enough lag for the existing
+        # support detector, even if the measured tip remains stationary.
+        dz=min(.25*profile['lower_step'],q['lag']-max(.037,2.15*profile['lower_step']),.045-self.used)
+        if dz<=1.e-6:
+            self.done=True
+            return None
+        self.done=False
+        self.used+=dz
+        return float(dz)
+
+
 class ReleaseCheck:
     """Bound the stored downstroke before opening. Watch for a second finger load."""
     def __init__(self):
@@ -317,6 +368,7 @@ class Install:
         self.relief=None
         self.relax=[]
         self.release_check=ReleaseCheck()
+        self.mount_compliance=MountCompliance()
         self.withdrawal=Withdrawal()
         self.contact_probe=ContactProbe()
         if mode in ('unload','coupled','momentum','flexible','reactive'):
@@ -440,6 +492,27 @@ class Install:
         if self.stage=='carry' and rise>=p['min_rise'] and radius<=.05:self._stage('lower')
         lower=self.stage=='lower'
         contact=lower and supported(p,tip,self.prev,d,self.peak,lag,g)
+        if (lower and not contact and getattr(self,'soft_mount',False)
+                and self.placement is not None and self.placement.adjusted
+                and self.placement.samples and self.placement.samples[-1]['tick']==self.t
+                and self.release_check.started is None and self.contact_probe.start is None):
+            fresh=self.placement.samples[-1]
+            residual=np.subtract(fresh['target'],fresh['estimated'])[:2]
+            observed=Rotation.from_quat(obs['eef_quat'][1]).as_matrix()*[1.,-1.,-1.]
+            angle=float(Rotation.from_matrix(basis@q@observed.T).magnitude())
+            move=self.mount_compliance.step(self.log,-d[2],angle,out[7:9]-local[:2],
+                                         cmdtip[:2]-now[:2],d[:2],residual,self.peak-tip[2],p)
+            if move is not None:
+                from feedback_insertion import tracking
+                prior=out[7:10].copy()
+                out[9]+=move
+                if (not tracking(out,local,q,now,prior)
+                        or out[9]<=prior[2] or np.linalg.norm(out[7:10]-local)>.11):
+                    return self._stop('mount relief tracking limit')
+                self.log[-1].update(mount_relief=float(out[9]-prior[2]),mount_angle=angle)
+                self.support=0
+                self.prev=tip.copy()
+                return out
         if lower:
             dz=self.release_check.relieve(self.t,contact,lag,p['lower_step'])
             if dz is not None:
