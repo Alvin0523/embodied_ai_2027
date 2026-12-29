@@ -1,0 +1,98 @@
+"""CPU-only resource audit. No action predictions, no simulated score or deployed code."""
+from pathlib import Path
+import sys,json,os
+assert os.environ.get('CUDA_VISIBLE_DEVICES')==''
+root=Path(os.environ['CANDIDATE_ROOT']).resolve(strict=True)
+os.chdir(root);sys.path[:]=[str(root),str(root/'iteration')]+[s for s in sys.path if s and Path(s).is_relative_to(root.parent)]
+print('bundled runtime',sys.version,flush=True)
+sys.path=[p for p in sys.path if 'ecm2027_sim_track'not in p]
+print('cwd',os.getcwd(),flush=True)
+os.environ.update(HF_HUB_CACHE=str(root/'.cache/hub'),HF_HUB_OFFLINE='1',ECM_CHECKPOINT='pilot/batch-1798098725/checkpoints/001000/pretrained_model')
+import torch,numpy as np
+from unittest.mock import patch
+from types import SimpleNamespace
+BASE=Path.cwd()
+seen=set()
+def accessed(event,args):
+    if event!='open':return
+    p=args[0]
+    if not isinstance(p,str):return
+    s=p.removeprefix(str(BASE)+'/')
+    if s.startswith(('out/','pilot/','iteration/')) and not s.endswith(('.py','.pyc')):
+        seen.add(s)
+sys.addaudithook(accessed)
+try:
+    from galbot_client.hybrid_backend import Factory,Profile
+    from galbot_client.client import Session
+    import grpc,cv2,numpy,lerobot,transformers
+    from joint_eval import Joint
+    shared=SimpleNamespace()
+    def feature_placeholder(self,i,step,**kw):
+        self.mode='head'
+        self.seed=0
+        self.trace=[]
+        self.m=shared
+    toCPU=lambda v,*a,**k:v
+    def redirected(fn):
+        def copy(obj,*args,**kw):
+            def device(s):return 'cpu' if isinstance(s,(torch.device,str)) and str(s).startswith('cuda') else s
+            kw={k:device(v)if k=='device' else v for k,v in kw.items()}
+            return fn(obj,*map(device,args),**kw)
+        return copy
+    with patch.object(torch.Tensor,'to',redirected(torch.Tensor.to)),patch.object(torch.nn.Module,'to',redirected(torch.nn.Module.to)),patch.object(Joint,'__init__',feature_placeholder),patch.object(torch.nn.Module,'cuda',toCPU),patch.object(torch.Tensor,'cuda',toCPU):
+        selected=Profile(**json.loads(Path("hybrid-profile.json").read_text()))
+        pool=Factory(selected)
+        a,b=pool(),pool()
+        assert a.wallctl==b.wallctl==selected.wall
+        assert a.turn==b.turn==selected.turn and a.park==b.park==selected.park
+        if hasattr(selected,'release_guard'):
+            for state in (a,b):
+                assert state.later.brake_margin==selected.brake_margin
+                assert state.later.release_guard==selected.release_guard
+                assert state.transport_forecast==selected.transport_forecast
+                assert state.reach_forecast==selected.reach_forecast
+            if selected.reach_forecast or selected.transport_forecast:
+                from feedback_reach_lookahead import Lookahead
+                Lookahead.from_project('.')
+            if selected.transport_forecast:
+                from feedback_transport_hook import TransportHook
+                assert callable(TransportHook.command)
+        if selected.wall in ('coordinated','travel','repress','travel_retry'):
+            from feedback_retained import ObservedGrip
+            from feedback_wipe import install
+            fresh=SimpleNamespace(_command=lambda *a:None)
+            u=install(fresh,selected.wall)
+            retained=ObservedGrip(0)
+            assert retained.fit and u is fresh
+            assert all(hasattr(u,k) for k in ('departure','flat_pad','floor_response'))
+            assert hasattr(u,'press_retry')==(selected.wall in ('repress','travel_retry'))
+            print('Loaded grip cross-check and adaptive contact support for',selected.wall)
+        if getattr(selected,'verify_trend',False):assert a.p.finish.seat.watch and b.p.finish.seat.watch
+        if getattr(selected,'approach_planner',None):assert a.p.finish.approach_planner==selected.approach_planner
+        assert a is not b and a.p is not b.p and a.p.m is b.p.m
+        assert a.p.finish is not b.p.finish and a.p.finish.seat is not b.p.finish.seat
+        assert a.p.finish.sponge is not b.p.finish.sponge
+        assert a.p.wrist is not b.p.wrist and a.p.spatial is not b.p.spatial and a.later is not b.later
+        assert a.p.ensemble[0][0] is b.p.ensemble[0][0]
+        # Explicitly cover the lazy post-lift ensemble and closure head.
+        # The fake backbone only covers construction, these are real weights.
+        from hybrid_wipe import _Transport
+        from night_close_policy import SideView
+        late=_Transport(None)
+        assert len(late.heads)==2
+        for k,(net,z) in enumerate(late.heads):
+            assert z['info']['model']==k and z['info']['mode']==0
+            y=net(torch.zeros((1,425)))
+            assert y.shape==(1,4,21) and torch.isfinite(y).all()
+        view=SideView()
+        assert np.isfinite(view.threshold)
+        print('Two wipe heads evaluated, closure head loaded')
+        tracked=[(n,getattr(m,'__file__',None))for n,m in sys.modules.items()]
+        external=[(n,k)for n,k in tracked if k and k.startswith('/') and not Path(k).is_relative_to(root.parent)]
+        if external:raise RuntimeError("non-bundle import "+str(external[:3]))
+        print('imports',len(tracked),'external',len(external))
+        print('CPU wrapper cloning passed, GR00T omitted',len(pool.memo))
+finally:
+    paths=sorted(seen)
+    print('resources',len(paths))
+    print('final audit',paths[-3:])

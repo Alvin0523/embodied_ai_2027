@@ -1,0 +1,402 @@
+"""Installation after a live, visually confirmed replacement pickup.
+
+No episode prefix or privileged state. The moving target is the empty fixture
+remembered from the original grip. Statistics describe the TRAIN distribution
+of loaded approach heights, lowering rates and supported release.
+"""
+from collections import deque
+from pathlib import Path
+import json
+import numpy as np
+from scipy.spatial.transform import Rotation
+from hybrid_wipe import _measured
+from frontier_replace import turn
+
+def _cap(vec,limit):
+    return vec*min(1.,limit/(1e-9+np.linalg.norm(vec)))
+
+def _rot(a):
+    return Rotation.from_quat(a[10:14]).as_matrix()
+
+def supported(profile,tip,prior,d,peak,lag,g):
+    return (prior is not None and 1.<g<1.665 and np.linalg.norm(d[:2])<=.025
+            and peak-tip[2]>=profile['min_fall'] and profile['min_above']<=-d[2]<=profile['max_above']+profile['lower_step']
+            and np.linalg.norm(tip-prior)<=profile['max_step'] and lag>=2*profile['lower_step'])
+
+def edge_support(records,above):
+    """Gate lateral anti-windup on a loaded, slow descent just off centre."""
+    if len(records)<3 or not .027<above<.064:return False
+    recent=records[-3:]
+    a=recent[-1]
+    if not all(x['phase']=='lower' and x['tick']==a['tick']-8+4*i and
+              .025<x['xy'] and x['lag']>.040 for i,x in enumerate(recent)):return False
+    return bool(a['xy']<=.035 and a['lag']<.091 and 1.2<a['grip']<1.665
+                and np.linalg.norm(np.subtract(a['tip'],recent[-2]['tip']))<.0052)
+
+
+def unwind_tip(prior,proposed,tip):
+    """Bound requested load at the measured tip without forcing a release."""
+    lead=prior[:2]-tip[:2]
+    distance=float(np.linalg.norm(lead))
+    if distance>.030:
+        # Do not chase the fixture sideways with a spring already loaded.
+        lead-=_cap(lead,min(.002,distance-.030))
+    else:
+        move=_cap(proposed[:2]-prior[:2],.002)
+        lead=_cap(lead+move,.030)
+    # Keep a little more than the fitted support lag. Remove at most 2 mm at
+    # a time and do not drive farther down than the original request.
+    dz=float(np.clip(tip[2]-.035-prior[2],-.002,.002))
+    z=max(proposed[2],prior[2]+dz)
+    return np.r_[tip[:2]+lead,z]
+
+
+def raised_drift(log,elapsed):
+    """Only while the hand is well above the fixture and the fingers are open."""
+    if elapsed<136 or len(log)<12:return False
+    a=np.asarray(list(log)[-12:],dtype=float)
+    if a.shape!=(12,6) or not np.isfinite(a).all():return False
+    dt,up,d,g,lag,err=a.T
+    return bool(np.all(np.diff(dt)==4) and dt[-1]==elapsed
+                and min(up)>.090 and max(up)<.178 and min(d)>.045 and max(d)<.088
+                and np.max(abs(g))<.002 and np.max(abs(lag))<.032 and max(err)<.046)
+
+def rebase_step(issued,opened,offset,remaining):
+    """Follow the measured world point after mobile-base drift in free space."""
+    before=issued[:2].copy()
+    if not np.isfinite(np.r_[issued,opened,offset,remaining]).all():
+        raise ValueError('invalid clearance correction')
+    # Nominal 25 mm clamp can saturate during base motion. Advance the clamp
+    # only by the measured outstanding error, capped by 2.5 mm each cycle.
+    amount=float(min(.0025,max(0.,remaining)))
+    requested=_cap(.15*offset[:2],amount)
+    limit=.025+.050
+    dest=np.clip(before+requested,opened-limit,opened+limit)
+    step=_cap(dest-before,amount)
+    # Moving may start beyond the old clamp. Never jump back to it.
+    return before+step
+
+def open_stalled(log,elapsed):
+    """The measured hand is not rising despite persistent lift tracking error."""
+    if elapsed<520 or elapsed>940 or len(log)!=21:return False
+    a=np.asarray(log,dtype=float)
+    if a.shape!=(21,6)or not np.isfinite(a).all():return False
+    dt,up,d,g,lag,err=a.T
+    return bool(np.all(np.diff(dt)==4) and dt[-1]==elapsed
+                and -.045<up[-1]<.066 and np.ptp(up)<.0015 and max(d)<.043
+                and min(g)>.003 and max(g)<.09
+                and min(lag)>-.023 and max(lag)<-.012 and max(err)<.05)
+
+
+class Withdrawal:
+    """Adapt a withdrawal only after a confirmed opening request.
+
+    At height, track the world location where the hand opened, even if the
+    platform has moved since. At low height, one temporary reduction of the
+    requested lift offset can release an opening finger under residual load.
+    """
+    def __init__(self):
+        self.samples=deque(maxlen=21)
+        self.release_at=None
+        self.rebase=False
+        self.used=0.
+    def update(self,dt,offset,g,lag,err,opened,prior,request,clear,pause):
+        d=float(np.linalg.norm(offset[:2]))
+        up=-float(offset[2])
+        self.samples.append((dt,up,d,g,lag,err))
+        if not self.rebase and clear>=12 and raised_drift(self.samples,dt):
+            self.rebase=True
+        if self.rebase:
+            # Once beyond the old clamp, never snap back to its old centre.
+            request[:2]=prior[:2]
+            if pause or up<.080 or clear<6 or abs(g)>.002 or err>=.052 or d>.09 or abs(lag)>.035:
+                return 'clearance_wait'
+            move=rebase_step(prior,opened,offset,.050-self.used)
+            self.used+=float(np.linalg.norm(move-prior[:2]))
+            request[:2]=move
+            return 'world_clearance'
+        if self.release_at is None and open_stalled(self.samples,dt):self.release_at=dt
+        if self.release_at is None or dt-self.release_at>=40:return None
+        if (abs(g)>.09 or abs(g)<.002 or not -.045<up<.066 or d>=.043 or err>=.05
+            or not -.025<lag<-.002):
+            self.release_at=dt-40
+            return None
+        # Remove up to 2 mm of excess spring displacement at a time.
+        # No request below the measured tip. Do not close the gripper.
+        request[:2]=prior[:2]
+        request[2]=prior[2]+float(np.clip(.006+lag,-.002,.0))
+        return 'unload_open'
+
+
+class ReleaseCheck:
+    """Bound the stored downstroke before opening. Watch for a second finger load."""
+    def __init__(self):
+        self.mode=None
+        self.started=None
+        self.open_seen=False
+        self.pause_until=None
+        self.used=0.
+    def relieve(self,t,contact,lag,step):
+        if self.mode not in ('pressure','both','early','clear'):return None
+        if self.started is None:
+            if not contact or lag<=.040:return None
+            self.started=t
+        if t-self.started>112:raise ValueError('persistent downward lag at release')
+        if lag>.040:
+            # Hold the commanded orientation, wheels and XY. Bring the
+            # position request closer to the observed, supported fingertip.
+            return float(min(.5*step,lag-.034))
+        if contact:return None
+        if lag<2*step:
+            # Approach the support threshold slowly after pressure recedes.
+            return -float(min(.20*step,2.15*step-lag))
+        return 0.
+    def recover_xy(self,d,lag,step):
+        # A downward spring release can push a supported part just outside
+        # the 25 mm seat radius. Reacquire only while nearly unloaded.
+        radius=float(np.linalg.norm(d[:2]))
+        if (self.started is None or not .025<radius<=.035 or
+              not 1.5*step<=lag<=.040 or self.used>=.012):return np.zeros(2)
+        move=_cap(np.asarray(d[:2]),min(.002,radius-.023,.012-self.used))
+        self.used+=float(np.linalg.norm(move))
+        return move
+    def pause(self,elapsed,g):
+        if self.mode not in ('rebound','both','early','clear') or not 0<=elapsed<=112:return False
+        mag=abs(float(g))
+        if mag<.001:self.open_seen=True
+        if self.open_seen and mag>.002:
+            self.pause_until=elapsed+16
+        return self.pause_until is not None and elapsed<=self.pause_until
+
+class Install:
+    def __init__(self,found,cmd,history,tilt=.5,verifier=None,mode=None):
+        assert tilt in (0.,.5)
+        assert cmd and cmd[-1][-1,15]<0 and found['held']>=6
+        assert sum(x['visual_class']=='replacement' for x in found['visual'])>=2
+        assert found['release']<found['close']<len(cmd)*4
+        self.cmd,self.history=cmd,history
+        self.p=json.loads(Path('out/recheck/intent-install/profile.json').read_text())
+        assert self.p['ntrain']==685
+        self.start=np.array(found['start'])
+        self.old=np.array(found['old'])
+        self.peak=float(found['peak'])
+        self.axis=np.array(found['orientation'])
+        self.above=Rotation.from_rotvec(tilt*np.asarray(self.p['tilt'])).as_matrix()@self.axis
+        self.spin=self.p['spin']*(.5 if tilt else 1.)
+        with np.load('out/finish/rim-drive.npz') as z:self.drive=z['gain']
+        with np.load('out/recheck/models/anchor-onpolicy-0.npz') as z:self.cap=z['cap']
+        self.stage='raise'
+        self.cut=4*len(cmd)
+        self.log=[];self.events=[]
+        self.before=deque(maxlen=7)
+        self.prev=self.release=self.exit_tick=self.unloaded=self.failed=self.reason=None
+        self.support=self.clear=self.retracted=0
+        self.seated=self.done=False
+        self.verifier=verifier
+        self.route=None
+        self.placement=None
+        self.relief=None
+        self.relax=[]
+        self.release_check=ReleaseCheck()
+        self.withdrawal=Withdrawal()
+        if mode in ('unload','coupled','momentum','flexible','reactive'):
+            fit=json.loads(Path('out/recheck/field/hinge-v1.json').read_text())
+            assert fit['split']=='train' and fit['release']['n']==683
+            self.relief=fit['release']
+            mode='consensus'
+        self.corroborate=mode in ('consensus','flat')
+        if self.corroborate:mode='balance' if mode=='consensus' else 'level'
+        if mode:
+            from feedback_insertion import Placement
+            self.placement=Placement(found.get('grasp_view'),verifier,self.old,mode)
+            self.axis=self.placement.orient(self.axis)
+
+    def _stage(self,phase):
+        if self.stage!=phase:
+            self.stage=phase
+            self.events.append(dict(tick=self.t,phase=phase))
+
+    def _stop(self,why):
+        if self.failed is None:
+            self.failed,self.reason=self.t,why
+            self._stage('stopped')
+            self.events[-1]['reason']=why
+        row=self.cmd[-1][-1].copy()
+        row[16:]=0.
+        return row
+
+    def _observe_release(self):
+        # Store only public poses for estimating a later approach from the
+        # geometry at the verified release. No images or actions are replayed.
+        from night_close_policy import Approach
+        self.route=Approach((),None,self.release,'press')
+        for t,obs in self.before:self.route.capture(obs,t)
+
+    def _action(self,obs):
+        tips,local,root,basis=_measured(obs)
+        tip=tips[1]
+        g=float(obs['gripper_pos'][1])
+        out=self.cmd[-1][-1].copy()
+        out[16:]=0.
+        q=_rot(out)
+        cmdtip=out[7:10]-.21*q[:,0]
+        now=basis.T@(tip-root)
+        lag=now[2]-cmdtip[2]
+        err=float(np.linalg.norm(local-out[7:10]))
+        p=self.p
+        goal=self.old
+        if self.placement is not None and self.release is None:
+            goal=self.placement.goal(self.t,tip,obs,self.stage)
+        d=basis.T@(goal-tip)
+        radius=float(np.linalg.norm(d[:2]))
+        self.log.append(dict(tick=self.t,phase=self.stage,tip=tip.tolist(),lag=float(lag),error=err,
+                             grip=g,xy=radius))
+        if self.t-self.cut>1680:return self._stop('installation timeout')
+        if abs(lag)>.10 or err>.125 or np.linalg.norm(tips[0]-tip)<.23:
+            return self._stop('installation clearance or tracking')
+        if self.release is not None:
+            out[15]=1.
+            self.route.capture(obs,self.t)
+            pause=self.release_check.pause(self.t-self.release,g)
+            self.clear=self.clear+1 if abs(g)<.45 else 0
+            if self.clear>=6:
+                self._stage('withdraw')
+                if self.unloaded is None:self.unloaded=self.t
+                offset=basis.T@(self.released_tip-tip)
+                speed=.5*p['lower_step']
+                if offset[2]>-.15:
+                    out[9]+=min(speed,max(0.,.18*(.15+offset[2])),max(0.,lag+2*speed))
+                if not pause:
+                    out[7:9]=np.clip(out[7:9]+np.clip(.15*offset[:2],-.5*speed,.5*speed),
+                                        self.released_xy-.025,self.released_xy+.025)
+                else:self.log[-1]['finger_reload']=True
+                if self.release_check.mode=='clear':
+                    prior=self.cmd[-1][-1,7:10]
+                    change=self.withdrawal.update(self.t-self.release,offset,g,lag,err,
+                            self.released_xy,prior,out[7:10],self.route.clear,pause)
+                    if change is not None:
+                        self.log[-1].update(clearance_change=change,
+                             clearance_total=float(self.withdrawal.used))
+                        if (np.linalg.norm(out[7:10]-local)>.095 or
+                                np.max(np.abs(out[7:9]-prior[:2]))>.002501):
+                            return self._stop('withdrawal correction limit')
+                if -offset[2]>=.08 and np.linalg.norm(offset[:2])<.045:
+                    if self.exit_tick is None:self.exit_tick=self.t
+                    self.retracted+=1
+                    if self.verifier is not None:
+                        self.seated=bool(self.verifier.observe(obs))
+                    if self.retracted>=13 and self.route.clear>=13 and self.seated:
+                        self._stage('seated')
+                        self.done=True
+                    elif self.retracted>=110:return self._stop('replacement seating unconfirmed')
+                else:self.retracted=0
+            else:
+                self.retracted=0
+                if self.relief and g>.45 and self.t-self.release>=self.relief['ticks']:
+                    # Do not let pressure from the previous downstroke trap an
+                    # opening finger. Relieve only a stalled, partially open jaw.
+                    if (g<1.43 and np.linalg.norm(tip[:2]-self.released_tip[:2])<.048
+                        and self.t-self.release<=148 and err<.076 and lag>-.035):
+                        raised=float(tip[2]-self.released_tip[2])
+                        if raised<self.relief['withdraw']:
+                            dz=max(0.,min(.5*p['lower_step'],lag+self.relief['lag'],
+                                self.relief['withdraw']-raised+lag))
+                            out[9]+=dz
+                            self.relax.append(dict(tick=self.t,dz=dz,raised=raised,jaw=g,lag=float(lag)))
+                if self.t-self.release>160:return self._stop('jaw did not open after seating')
+            return out
+        if not (1.<g<1.665 and out[15]<0):return self._stop('lost replacement load')
+        if self.stage=='lower' and radius>.10:return self._stop('lateral drift near fixture')
+        self.before.append((self.t,{k:obs[k].copy() for k in ('joint_pos','gripper_pos','eef_pos','eef_quat')}))
+        self.peak=max(self.peak,float(tip[2]))
+        rise=tip[2]-self.start[2]
+        if self.stage=='raise' and rise>=p['min_rise']:self._stage('carry')
+        if self.stage=='carry' and rise>=p['min_rise'] and radius<=.05:self._stage('lower')
+        lower=self.stage=='lower'
+        contact=lower and supported(p,tip,self.prev,d,self.peak,lag,g)
+        if lower:
+            dz=self.release_check.relieve(self.t,contact,lag,p['lower_step'])
+            if dz is not None:
+                self.support=0
+                self.prev=tip.copy()
+                if radius>.035:return self._stop('fixture moved during pressure relief')
+                if abs(lag-dz)>.10:return self._stop('release tracking limit')
+                old=out[7:10].copy()
+                out[9]+=dz
+                adjust=self.release_check.recover_xy(d,lag,p['lower_step'])
+                if np.any(adjust):
+                    out[7:9]+=adjust
+                    self.log[-1]['recenter']=adjust.tolist()
+                if self.placement is not None:
+                    from feedback_insertion import tracking
+                    if not tracking(out,local,q,now,old):
+                        return self._stop('unsupported release correction')
+                if np.linalg.norm(local-out[7:10])>.125:return self._stop('release command limit')
+                self.log[-1]['relieve']=dz
+                return out
+        if contact:
+            self.support+=1
+            self.prev=tip.copy()
+            if self.support>=2:
+                self.release=self.t
+                self.released_tip=tip.copy()
+                if self.corroborate and self.verifier is not None and self.placement is not None:
+                    recent=self.placement.samples[-3:]
+                    if len(recent)==3 and all(item['phase']=='lower' and item['tick']==self.t-8+4*j
+                                              for j,item in enumerate(recent)):
+                        predictions=np.array([item['estimated'] for item in recent])
+                        stable=np.linalg.norm(predictions-predictions[-1],axis=1).max()
+                        if stable<.015:self.verifier.release_estimate=np.median(predictions,0)
+                self.released_xy=out[7:9].copy()
+                out[15]=1.
+                self._stage('open')
+                self._observe_release()
+            return out
+        self.support=0
+        self.prev=tip.copy()
+        out[10:14]=turn(out[10:14],self.axis if lower else self.above,self.spin)
+        if self.stage=='carry' and rise>=p['min_rise']:
+            u,v=np.clip(self.drive*d[:2],-self.cap,self.cap)
+            out[16:]=[u-v,u+v,u+v,u-v]
+        before_tip=cmdtip.copy()
+        if lower:cmdtip[:2]+=_cap(.22*d[:2],p['lower_step'])
+        target=self.old[2]+p['above'] if lower else self.start[2]+p['rise']
+        rise_step=np.clip(.22*(target-tip[2]),-p['lower_step'],p['lift_step'])
+        if self.placement is not None:
+            # Avoid building up an upward request when FK lags the gripper.
+            if rise_step>0:rise_step=min(rise_step,max(0.,lag+.072))
+            elif lower:rise_step=max(rise_step,min(0.,lag-.078))
+        cmdtip[2]+=rise_step
+        if (lower and self.release_check.mode=='early' and self.placement is not None
+                and self.peak-tip[2]>=p['min_fall'] and self.release_check.started is None):
+            if edge_support(self.log,-d[2]):
+                self.release_check.edge=True
+            if (getattr(self.release_check,'edge',False) and radius<=.035 and
+                    .014<-d[2]<.075 and lag>.028 and 1.2<g<1.665 and rise_step<=0.):
+                cmdtip=unwind_tip(before_tip,cmdtip,now)
+                self.log[-1].update(anti_windup=True,
+                    limited_xy=float(np.linalg.norm(cmdtip[:2]-now[:2])),
+                    limited_z=float(now[2]-cmdtip[2]))
+        before=out[7:10].copy()
+        out[7:10]+=_cap(cmdtip+.21*_rot(out)[:,0]-out[7:10],.045)
+        if self.placement is not None:
+            from feedback_insertion import tracking
+            if not tracking(out,local,_rot(out),now,before):
+                out[7:14]=self.cmd[-1][-1,7:14]
+                out[16:]=0.
+        if abs(now[2]-out[9]+.21*_rot(out)[2,0])>.115 or np.linalg.norm(local-out[7:10])>.125:
+            return self._stop('installation request exceeds tracking tolerance')
+        return out
+
+    def predict(self,obs):
+        self.t=4*len(self.cmd)
+        if self.done or self.failed is not None:raise RuntimeError('installation has finished')
+        try:row=self._action(obs)
+        except ValueError as e:row=self._stop(str(e))
+        assert row.shape==(20,) and np.isfinite(row).all()
+        assert bool(row[15]>0)==(self.release is not None)
+        assert row[14]>0 and np.max(np.abs(row[16:]))<=1.
+        chunk=np.repeat(row[None],4,0).astype(np.float32,copy=False)
+        self.cmd.append(chunk.copy())
+        self.history.append((float(obs['gripper_pos'][1]),float(obs['eef_pos'][1,2])))
+        return chunk

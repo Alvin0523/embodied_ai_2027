@@ -1,0 +1,238 @@
+"""Use demonstrated contact poses while preserving the measured pad pivot."""
+from pathlib import Path
+import numpy as np
+import json
+from scipy.spatial.transform import Rotation
+from feedback_wipe import ContactSides
+
+FIT=Path('out/recheck/field/pad-pose-v1.json')
+
+def pair(axis,actual,goal,step):
+    # Parallel transport preserves the loaded gripper's roll. Do not change
+    # its commanded grasp or rotate about a point behind the wrist.
+    diff=np.cross(axis,goal)
+    d=np.linalg.norm(diff)
+    gap=float(np.arctan2(d,axis@goal))
+    turn=Rotation.from_rotvec(diff*(min(step,gap)/max(d,1.e-8)))
+    return turn.apply(axis),gap,float(np.arccos(np.clip(actual@goal,-1.,1.))),turn
+
+class Tilt(ContactSides):
+    quantile=1
+    speed=.026
+    def start(self,t,p):
+        super().start(t,p)
+        self.goal_axis=None
+        if self.phase!='align':return
+        k=self.faces[-1]['face']
+        if k not in ('x_neg','y_pos'):return
+        fit=json.loads(FIT.read_text())
+        assert fit['kind']=='train' and fit['qualified']==800
+        row=np.array(fit['faces'][k]['q'])
+        mid=row[1]
+        # Learn approach position and shaft angle as a pair in the normal
+        # frame. Access the same side of the central disk as the last exit.
+        inward=row[self.quantile,3]
+        transverse=np.clip(mid[4],-.12,.12)
+        xy=-inward*self.normal+transverse*self.tangent
+        self.goal_axis=np.r_[xy,np.sqrt(1.-xy@xy)]
+        self.height=float(np.clip(mid[2],self.height-.016,self.height+.018))
+        lateral=max(.152 if k=='y_pos' else .113,mid[1])
+        self.center=self.origin[:2]-lateral*self.tangent
+        self.entry=self.center+.155*self.normal
+        # Keep a margin from the front of the table when reaching across it.
+        dest=self.origin[:2]+mid[5:7]
+        dest[1]=min(dest[1],self.origin[1]-.520)
+        self.base_target=self.base0[:2]+np.clip(dest-self.base0[:2],[-.536,-.175],[.11,.165])
+        self.path=self.base_target-self.root[:2]
+        self.faces[-1].update(root_delta=self.path.tolist(),target_tip=self.entry.tolist(),
+                               goal_axis=self.goal_axis.tolist(),height=self.height,turns=0)
+        self.ready=False
+        self.proximity=np.inf
+        self.discrepancy=np.inf
+        self.gap=np.inf
+        self.armed_turn=False
+
+    def align(self,t,p,local,target):
+        # Translation to the new region must not be treated as completion
+        # while the wrist is still turning. Limits and stop conditions stay on.
+        out=super().align(t,p,local,target)
+        if getattr(self,'goal_axis',None) is None or self.halt is not None:return out
+        if self.phase=='approach' and not self.ready:
+            self.stage=self.align_since
+            self.phase='align'
+            self.faces[-1].update(approach=None)
+            self.good=0
+        elif self.phase=='approach':
+            self.faces[-1].update(actual_error=self.proximity,lag_angle=self.discrepancy)
+        return out
+
+    def prepare(self,obs,prev):
+        if self.phase!='align' or getattr(self,'goal_axis',None) is None:return
+        if not self.armed_turn:
+            self.align_since=self.stage
+            self.armed_turn=True
+        self.axis=Rotation.from_quat(obs['eef_quat'][1]).as_matrix()[:,0]
+        self.commanded=Rotation.from_quat(prev[10:14]).as_matrix()
+
+    def turn(self,a,sample):
+        if (self.phase!='align' or self.halt is not None or getattr(self,'goal_axis',None) is None
+                or not self.armed_turn or self.missing or not self.gate.retained()):return a
+        requested=(self.frame@self.commanded)[:,0]
+        self.discrepancy=float(np.arccos(np.clip(requested@self.axis,-1.,1.)))
+        goal=self.goal_axis
+        new,self.gap,self.proximity,Q=pair(requested,self.axis,goal,self.speed)
+        self.ready=bool(self.gap<.025 and self.proximity<.26)
+        if (not sample['fresh'] or not sample['aligned'] or abs(sample['angle']-self.load)>.019
+                or self.discrepancy>.345 or np.linalg.norm(self.entry-self.last[:2])>.063
+                or abs(self.height-self.last[2])>.027 or self.gap<.004):
+            return a
+        # Move the wrist and rotate it in the same query to cancel the motion
+        # of the pad. Reduce rate if translation already uses most of the budget.
+        change=self.frame.T@(new-requested)*.21
+        d=a[7:10]-self.prior
+        full=np.abs(d+change).max()
+        if full>self.rate*1.5:return a
+        a=a.copy()
+        a[7:10]=self.prior+np.clip(d+change,-self.rate,self.rate)
+        R=self.frame.T@Q.as_matrix()@self.frame@self.commanded
+        a[10:14]=Rotation.from_matrix(R).as_quat()
+        meta=self.faces[-1]
+        meta['turns']+=1
+        meta.update(angle_error=self.proximity,command_angle_error=self.gap,axis=self.axis.tolist())
+        return a
+
+class Retain(Tilt):
+    """Wait for sustained pressure before retreating; keep all overload exits."""
+    raise_timeout=1112
+    gentle=False
+    def start(self,t,p):
+        super().start(t,p)
+        if self.phase=='raise':
+            self.climb_start=t
+            self.climb=p[2]
+            return
+        self.hold_ticks=76 if self.faces[-1]['face']=='y_pos' else 32
+        self.faces[-1]['dwell_requested']=self.hold_ticks
+
+    def advance(self,t,p,local,target,sample):
+        phase=self.phase
+        out=super().advance(t,p,local,target,sample)
+        if self.halt is not None or self.missing or not self.gate.retained():return out
+        if self.phase=='raise' and phase=='raise':
+            goal=max(self.height+.26,self.origin[2]+.225)
+            if t-self.climb_start>=160:
+                # The previous timeout stopped even though the measured
+                # sponge was rising. Permit extra travel only with progress.
+                if p[2]-self.climb<.006 and p[2]<goal-.018:
+                    self.stop(t,'raised grip is no longer climbing')
+                    return target
+                self.climb=p[2];self.climb_start=t
+            self.faces[-1]['exit_height']=float(p[2])
+        if self.gentle and phase=='contact' and self.phase=='contact' and self.faces[-1]['face']=='y_pos':
+            # Support a small compliance displacement through fluctuations
+            # in grasp load, using the same physical constraints as Tilt.
+            delta=(self.frame@(out-local))[:2]@self.normal
+            if abs(sample['angle']-self.side_load)<.003 and delta<.005:
+                new=out+self.frame.T@np.r_[self.normal*(.005-delta),0.]
+                out=target+np.clip(new-target,-self.rate,self.rate)
+        return out
+
+class Steady(Retain):
+    gentle=True
+class Corridor(Retain):
+    """Curve the inter-wall transit around the measured center landmark."""
+    def start(self,t,p):
+        super().start(t,p)
+        self.excursion=np.zeros(2)
+        if self.phase!='align':return
+        face=self.faces[-1]['face']
+        if face not in ('x_neg','y_pos'):return
+        bank=json.loads((FIT.parent/'transfer-clearance-v1.json').read_text())
+        assert bank['split']=='train' and bank['episodes']==800
+        record=bank['faces'][face]
+        assert record['demos']>=90
+        pts=np.asarray(record['q'])
+        # Use the empirical 70th/85th percentile of minimum clearance.
+        limit=pts[3 if face=='x_neg' else 4,0]
+        d=(self.align_tip+self.entry)/2-self.origin[:2]
+        offset=float(d@self.tangent)
+        if offset>=0:return
+        space=min(.09,max(0.,limit+offset))
+        self.excursion=-space*self.tangent
+        self.faces[-1].update(transit_margin=float(limit),offset=float(offset),curve=self.excursion.tolist())
+    def bypass(self,point,track,frac):
+        # Midpoint clearance and tangent correction vanish outside the
+        # traverse. Never alter the approach or force-regulated contact.
+        curve=self.excursion
+        return point+4*frac*(1-frac)*curve,track+4*(1-2*frac)*curve
+
+class Edge(Corridor):
+    """Support a longer stable press on the far face as well."""
+    def start(self,t,p):
+        super().start(t,p)
+        if self.phase!='raise' and self.faces[-1]['face']=='x_neg':
+            self.hold_ticks=68
+            self.faces[-1]['dwell_requested']=self.hold_ticks
+
+class Near:
+    """Align the shaft in the observed frame while keeping the loaded pad still."""
+    def __init__(self,strong=False):
+        f=json.loads(FIT.read_text())
+        assert f['kind']=='train' and f['faces']['x_pos']['kept']>=500
+        self.desired=-float(f['faces']['x_pos']['q'][0][3])
+        self.bound=.21 if strong else .125
+        self.total=0.
+        self.log=[]
+
+    def apply(self,agent,obs,prior,a,sample):
+        from hybrid_wipe import _measured,_fresh
+        pressure=agent.pressure
+        if (pressure is None or pressure.halt is not None or agent.failed is not None or
+            pressure.phase not in ('wall','dwell','exit') or not _fresh(sample)
+            or not agent.gate.retained() or abs(sample['angle']-pressure.load)>.065):return a
+        _,local,root,frame=_measured(obs)
+        current=Rotation.from_quat(obs['eef_quat'][1]).as_matrix()[:,0]
+        requested=frame@Rotation.from_quat(prior[10:14]).as_matrix()
+        if pressure.phase=='exit':
+            # Unwind only after measured separation has begun.
+            if pressure.wall_touch is None or pressure.age-pressure.wall_touch<12:return a
+            step=min(.022,-self.total)
+        else:
+            # A chamber-facing finger can stop first with an upright shaft.
+            # Respect the successful shallow angle once measured.
+            if current[0]<-.060 or requested[0,0]<=self.desired:return a
+            step=-min(.015,self.bound+self.total,max(0.,.28*(requested[0,0]-self.desired)))
+        if abs(step)<1.e-7:return a
+        stable=Rotation.from_rotvec([0.,step,0.]).as_matrix()@requested
+        B=frame.T@stable
+        pivot=.21*frame.T@(stable[:,0]-requested[:,0])
+        next_pos=a[7:10]+pivot
+        if np.linalg.norm(next_pos-local)>.089 or np.linalg.norm(next_pos-prior[7:10])>.016:return a
+        self.total+=step
+        a[7:10]=next_pos
+        a[10:14]=Rotation.from_matrix(B).as_quat()
+        self.log.append(dict(t=agent.diag,phase=pressure.phase,bias=float(self.total),
+                             sensor_x=float(current[0]),command_x=float(stable[0,0])))
+        return a
+
+class Light(Tilt):
+    quantile=0
+class Deep(Tilt):
+    quantile=2
+
+def install(agent,variant):
+    agent.side_factory={'tilt':Tilt,'light':Light,'deep':Deep,'retain':Retain,'steady':Steady,'corridor':Corridor,'edge':Edge,'incline':Edge}[variant]
+    agent.near=Near(variant=='incline') if variant in ('edge','incline') else None
+    old=agent._command
+    def active(obs,prev,sample):
+        side=agent.sides
+        if side is not None:
+            side.prior=prev[7:10].copy()
+            side.prepare(obs,prev)
+        a=old(obs,prev,sample)
+        if side is None and agent.near is not None and agent.sides is None:
+            return agent.near.apply(agent,obs,prev,a,sample)
+        if side is None or side is not agent.sides:return a
+        return side.turn(a,sample)
+    agent._command=active
+    return agent
