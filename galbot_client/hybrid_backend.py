@@ -107,7 +107,9 @@ class Profile:
             raise ValueError("choose only one adaptive descent")
         if (self.post_release or self.soft_mount or self.landing or self.expert_descent or self.placement_envelope) and not (self.release_guard=='unwind' and self.insertion=='reactive'):
             raise ValueError("post-release recovery needs measured installation and release")
-        if ((self.free_roll or self.calibrated_retry or self.settle_entry or self.supported_clearance or self.shift_approach or self.grip_alignment or self.glide) and
+        if ((self.free_roll or (self.calibrated_retry and not self.final_support) or
+             self.settle_entry or self.supported_clearance or self.shift_approach or
+             self.grip_alignment or self.glide) and
                 not (self.wall=="verified" and self.surface_checks and self.wrist_response)):
             raise ValueError("calibrated wall recovery needs wrist and finger feedback")
         if self.touch_feedback and not (self.calibrated_retry and self.retry_after_pressure):

@@ -15,6 +15,13 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-origin':
+        # Same controller for all starts. Schedule recent alignment failures
+        # and prior clearances early to check both recoveries and regressions.
+        rows=plan_for('whole-restraint')
+        early=(7458,9350,5759,3869,331,5213,8365,9061)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,calibrated_retry=True) for r in rows]
     if key=='whole-tangent':
         return [dict(r,wall_pivot=True) for r in plan_for('whole-shear')]
     if key=='whole-restraint':
@@ -753,7 +760,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-tangent','whole-restraint','whole-shear','whole-focus','whole-envelope','whole-supported','whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-origin','whole-tangent','whole-restraint','whole-shear','whole-focus','whole-envelope','whole-supported','whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -943,6 +950,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-origin':
+                log.write(f'\n### {stamp()} · Measure the unloaded wrist before returning to the final wall\n\nJob {job} adds the calibrated retry to the sensing profile with finger support. After an ambiguous normal press require little finger activity, measured withdrawal and a retained grip. If the free approach gave no reference, use four matched observations early in cleared alignment and require a second independent stable interval. Keep the pressure stop, withdrawal, first approach, time budget, single retry and exit checks. Separate retry requests, actual new contacts and new credits. At most {slots} simultaneous GPUs at launch.\n')
                 return
             if key=='whole-tangent':
                 log.write(f'\n### {stamp()} · Keep the adjustment after a confirmed first-wall slide\n\nJob {job} retains whole-shear detection and the existing measured pressure and exit limits. After an unloaded folded slide, wait for actual settling, pivot about the wall tangent instead of the wrist axis and verify settled motion before one new approach. Preserve the unloaded orientation through that attempt. Record requests, physical response, surface credit, complete wipes and total score. At launch at most {slots} GPUs.\n')

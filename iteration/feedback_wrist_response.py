@@ -237,6 +237,26 @@ def quiet_press(f,history,samples):
     return bool(np.all(np.abs(marker)<[.5,15.]) and np.all(np.abs(flex)<[.000012,.000004]))
 
 
+def clearance_reference(f,elapsed,body_step,xy_lag,withdrawn):
+    """An independent free-space reference while returning to wiping height."""
+    first=f.get('prior_press') or {}
+    if (f.get('initial_offset') is not None or first.get('reason')!='dwell'
+            or not f.get('weak_contact') or f.get('link_support') is not None
+            or f.get('retry_align') is None or not 52<=elapsed<=64
+            or not 0.<=body_step<.001 or not 0.<=xy_lag<.006
+            or not .070<withdrawn<.174):return None
+    samples=f.get('settling',[])[-4:]
+    if len(samples)!=4:return None
+    t=f['retry_align']+elapsed
+    a=np.asarray([[s['t'],s['dz'],s['normal'],s['motion']] for s in samples],float)
+    if (not np.all(np.isfinite(a)) or not np.array_equal(a[:,0],np.arange(t-12,t+1,4))
+            or not np.all((a[:,1]>-.001)&(a[:,1]<.009))
+            or a[-1,1]>=a[0,1] or abs(a[-1,1])>.004
+            or np.any(np.abs(a[:,3])>=.00030) or np.ptp(a[:,2])>=.00035
+            or not np.all((a[:,2]>.0025)&(a[:,2]<.004))):return None
+    return float(np.median(a[:,2]))
+
+
 def steady_reference(f,body_step,xy_lag,withdrawn):
     """Only interpret a stable residual in fully unloaded space.
 
@@ -256,6 +276,8 @@ def steady_reference(f,body_step,xy_lag,withdrawn):
     if len(samples)!=5:return False
     t=samples[-1]['t']
     if not 80<=t-f['retry_align']<=116:return False
+    measured=f.get('clearance_reference_at')
+    if measured is not None and t-measured<24:return False
     a=np.array([[x['t'],x['dz'],x['normal'],x['motion']]for x in samples],float)
     return bool(np.isfinite(a).all() and np.array_equal(a[:,0],np.arange(t-16,t+1,4))
         and np.max(np.abs(a[:,1]))<.0015 and np.max(np.abs(a[:,3]))<.00020
@@ -380,8 +402,13 @@ class WristCheck(Retest):
         self.retry_last_tick=t
         f['settling'].append(dict(t=t,dz=dz,motion=motion,normal=normal,ready=0))
         if getattr(self,'calibrated_retry',False) and not stable:
-            if steady_reference(f,self.body_step,np.linalg.norm(lag[:2]),
-                                float((self.back-p[:2])@self.normal)):
+            xy_lag=float(np.linalg.norm(lag[:2]))
+            withdrawn=float((self.back-p[:2])@self.normal)
+            if getattr(self,'local_reference',False):
+                ref=clearance_reference(f,t-self.retry_begin,self.body_step,xy_lag,withdrawn)
+                if ref is not None:
+                    f.update(initial_offset=ref,clearance_reference_at=t)
+            if steady_reference(f,self.body_step,xy_lag,withdrawn):
                 stable=True
                 f['settling'][-1]['matched_reference']=True
         self.good=self.good+1 if stable else 0
@@ -565,5 +592,6 @@ def bind(wipe,*,final_support=False):
         # a normal dwell and do not authorize contact or release.
         Sensed.load_only=True
         Sensed.link_check=True
+        Sensed.local_reference=True
     wipe.side_factory=Sensed
     wipe.shaft_bound=True
