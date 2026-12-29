@@ -245,6 +245,7 @@ class CenterPath:
         self.lateral_bias=0.
     def advance(self,t,p,local,target,sample):
         if (self.phase=='approach' and self.faces[-1]['face']=='y_pos'
+              and not (getattr(self,'first_pass_only',False) and self.faces[-1].get('prior_press'))
               and self.halt is None and not self.missing and sample['fresh'] and
               sample['aligned'] and sample['state']=='held' and self.gate.retained()):
             depth=float((p[:2]-self.origin[:2])@self.normal)

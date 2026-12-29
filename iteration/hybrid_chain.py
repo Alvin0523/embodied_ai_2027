@@ -87,7 +87,7 @@ class Chain:
                     self.wipe=factory(p.m,self.anchor,f.close_tick,self.cmd,self.history,gate=self.gate,**opts)
                     if getattr(self,'wallctl',None):
                         from feedback_wipe import install as install_feedback
-                        install_feedback(self.wipe,self.wallctl)
+                        install_feedback(self.wipe,self.wallctl,shift_approach=getattr(self,'shift_approach',False))
                         if getattr(self,'withdraw_progress',False):
                             from feedback_exit import Progress
                             dep=self.wipe.departure

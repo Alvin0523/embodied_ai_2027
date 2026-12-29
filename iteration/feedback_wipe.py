@@ -203,10 +203,13 @@ class OffsetSides(ReachSides):
 class TightSides(ReachSides):
     focus='tight'
 
-def install(agent,variant):
+def install(agent,variant,*,shift_approach=False):
+    if shift_approach and variant!='verified':
+        raise ValueError('free approach comparison needs the verified contact checks')
     if variant in ('supported','verified','motion','soft_load'):
         from feedback_pressure_window import install as guarded
-        w=guarded(install(agent,'repress'),far_only=True)
+        w=guarded(install(agent,'travel_retry' if shift_approach else 'repress'),far_only=True)
+        if shift_approach:w.side_factory.first_pass_only=True
         w.side_factory.load_only=True
         w.side_factory.link_check=(variant in ('verified','motion','soft_load'))
         w.side_factory.motion_check=(variant in ('motion','soft_load'))

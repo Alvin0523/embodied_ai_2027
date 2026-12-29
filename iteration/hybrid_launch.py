@@ -15,6 +15,10 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-shift':
+        # This comparison isolates the frozen actor's only action on the lead.
+        rows=plan_for('whole-verified')
+        return [dict(r,shift_approach=True) for r in rows]
     if key=='whole-mount':
         rows=plan_for('whole-transit')
         early=(9061,7745,5759,7272,5213,8365,4150,591,3010,7458)
@@ -681,7 +685,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -871,6 +875,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-shift':
+                log.write(f'\n### {stamp()} · Isolate the 16 mm free approach to the last wall\n\nJob {job} uses the original verified participant on the same 20 starts. Apply the learned policy’s only selected motion when advancing with retained grip in the free approach. Allow no lateral correction under load or during a second approach. Record use of the correction, preceding surfaces, last wall, subsequent milestones and complete scores. Maximum {slots} GPUs.\n')
                 return
             if key=='whole-mount':
                 log.write(f'\n### {stamp()} · Check load when the replacement meets the edge of the mount\n\nJob {job} runs one policy on all 20 starts. Keep the transfer, contact and closure checks. A wrist rotating under sustained load with a stalled approach can shorten the existing vertical request once. Preserve the previous XY and orientation during relief, all support and release checks, and the visual seating requirement. Track activation and actual later outcomes. Maximum {slots} GPUs in parallel.\n')

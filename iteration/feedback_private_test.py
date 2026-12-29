@@ -48,6 +48,8 @@ try:
         if hasattr(selected,'release_guard'):
             for state in (a,b):
                 assert state.later.brake_margin==selected.brake_margin
+                if hasattr(selected,'shift_approach'):
+                    assert state.shift_approach==selected.shift_approach
                 if hasattr(selected,'soft_mount'):
                     assert state.later.soft_mount==selected.soft_mount
                 if hasattr(selected,'post_release'):
