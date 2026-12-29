@@ -15,6 +15,9 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-cleaning':
+        rows=plan_for('whole-preshape')
+        return [dict(r,glide=True,withdraw_progress=True) for r in rows]
     if key=='whole-landing':
         rows=plan_for('whole-verified')
         early=(3869,1393,5213,7458,591,5759,8365,7272,4314,9061)
@@ -705,7 +708,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -895,6 +898,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-cleaning':
+                log.write(f'\n### {stamp()} · Carry the adjusted sponge grasp through first-wall withdrawal and the final wall\n\nJob {job} preserves the open-hand policy and adds two observation checks on the same 20 development starts. An incomplete withdrawal may continue only with recent, measured progress and secure grip. A last-wall approach may continue at normal limits while the tip is still advancing under a static jaw offset. Compare to the original lead and to the grasp change alone. Separate first-wall credit, complete wipes, placement and closure. At most {slots} GPUs.\n')
                 return
             if key=='whole-landing':
                 log.write(f'\n### {stamp()} · Reduce downward motion as the replacement approaches its mount\n\nJob {job} uses the same 20 development starts and the original verified profile. A fitted model estimates risk from wrist lag, lateral residual, current and changing grip and descent speed. Limit the vertical request for at most four commands on risky approaches. Retain the original grip, position, pressure and visual release checks. Measure physical correction, placement, verified withdrawal and final score. At most {slots} GPUs.\n')
