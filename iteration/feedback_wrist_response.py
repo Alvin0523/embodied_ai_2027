@@ -59,6 +59,37 @@ def loaded_fingers(samples,c,r):
     return None
 
 
+def unloading(history,c,r,rate):
+    """Compare the end of a retained press with its first two release samples.
+
+    The tracking error alone cannot distinguish a stiff wrist from a loaded
+    pad. A veto needs concurrent independent finger motion and depression.
+    A reversal only requests reevaluation after measured withdrawal.
+    """
+    if c is None or r is None or not 32<=r-c<=56 or not 0.<rate<.02:return
+    a=np.asarray(history,dtype=np.float64)
+    if a.ndim!=2 or a.shape[1]!=6:return
+    a=a[(a[:,0]>=c-48)&(a[:,0]<=r+44)]
+    if (not np.array_equal(a[:,0],np.arange(c-48,r+45,4)) or
+            not np.isfinite(a).all() or not np.all(a[:,-1]==1)):return
+    t=a[:,0]
+    z=a[:,1:3].copy()
+    z[:,0]=np.unwrap(z[:,0])
+    before=np.median(z[t<=c-32],axis=0)
+    after=np.median(z[t>=r+28],axis=0)
+    hold=(t>=c)&(t<=r)
+    baseline=before+(after-before)*(t[hold,None]-c+40)/(r-c+76)
+    bend,closure=(z[hold]-baseline).T
+    loaded=a[(t>=r-8)&(t<=r),3:5].mean(0)
+    released=a[(t>r)&(t<=r+8),3:5].mean(0)
+    flex,lead=loaded-released
+    grip=float(np.median(closure))
+    onset,end=float(np.median(bend[:5])),float(np.median(bend[-5:]))
+    return dict(grip=grip,flex=float(flex),lead=float(lead),onset=onset,end=end,
+                supported=bool(grip<=-.00080 and flex>=.00028 and lead>=rate),
+                reversal=bool(onset>.0005 and end<0.))
+
+
 def shallow_bend(d):
     """Small movement of the wrist despite a short commanded approach."""
     return bool(d and d.get('span',1.)<.004 and d.get('reach',1.)<.256
@@ -184,19 +215,27 @@ class WristCheck(Retest):
         # A well-loaded sponge can stop short when the base is closer to
         # the wall. Reaching a global depth alone does not identify force.
         if getattr(self,'link_check',False) and f.get('link_support') is not None:return False
-        if getattr(self,'settle_retry',False) and shallow_bend(f.get('deflection')):
-            return True
         key='weak_bend' if getattr(self,'load_only',False) else 'weak'
-        return (f.get('deflection')or {}).get(key,False)
+        weak=((getattr(self,'settle_retry',False) and shallow_bend(f.get('deflection')))
+              or (f.get('deflection')or {}).get(key,False))
+        if not getattr(self,'verify_unload',False):return weak
+        cue=f.get('unloading') or {}
+        # Unloading can corroborate a small, steady bend. A strong initial
+        # bend that subsequently reverses can still mean contact was lost.
+        if weak:return not cue.get('supported',False)
+        return cue.get('reversal',False)
 
     def prepare(self,obs,prev):
         self.shaft=None
         self.linkage=None
+        self.unloaded=None
         if self.faces and self.faces[-1]['face']=='y_pos':
             if getattr(self,'link_check',False):
                 joints=np.asarray(obs['joint_pos'],dtype=np.float64)
                 if joints.shape==(77,):
                     self.linkage=(joints[69]-joints[76],joints[71]+joints[75])
+                    if getattr(self,'verify_unload',False):
+                        self.unloaded=(joints[69],joints[70]-joints[71],prev[7:10].copy())
             q=obs['eef_quat'][1]
             if np.isfinite(q).all() and .995<np.linalg.norm(q)<1.005:
                 axis=Rotation.from_quat(q).as_matrix()[:,0]
@@ -215,6 +254,12 @@ class WristCheck(Retest):
                       and sample['state']=='held' and self.gate.retained() and not self.missing
                       and self.halt is None)
                 self.shaft_window.append((t,self.shaft,depth,int(safe)))
+                if getattr(self,'verify_unload',False):
+                    if not hasattr(self,'unload_window'):self.unload_window=deque(maxlen=64)
+                    if self.unloaded is not None:
+                        closure,flex,accepted=self.unloaded
+                        lag=float((self.frame@(accepted-local))[:2]@self.normal)
+                        self.unload_window.append((t,self.shaft,closure,flex,lag,int(safe)))
                 if getattr(self,'soft_contact',False):
                     if not hasattr(self,'support_trace'):self.support_trace=deque(maxlen=16)
                     self.support_trace.append((t,self.shaft,sample['angle']-self.side_load,int(safe)))
@@ -227,6 +272,9 @@ class WristCheck(Retest):
                     result=response(self.shaft_window,f.get('contact'),f['retreat'])
                     if result is not None:
                         f.update(deflection=result)
+                        if getattr(self,'verify_unload',False):
+                            cue=unloading(self.unload_window,f.get('contact'),f['retreat'],self.rate)
+                            if cue is not None:f['unloading']=cue
                         if getattr(self,'link_check',False):
                             f['link_support']=loaded_fingers(self.link_window,f.get('contact'),f['retreat'])
                             f['avoided_retry']=bool(f['link_support'] is not None and result['weak_bend'])

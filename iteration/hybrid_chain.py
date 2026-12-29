@@ -88,6 +88,10 @@ class Chain:
                     if getattr(self,'wallctl',None):
                         from feedback_wipe import install as install_feedback
                         install_feedback(self.wipe,self.wallctl)
+                        if getattr(self,'withdraw_progress',False):
+                            from feedback_exit import Progress
+                            dep=self.wipe.departure
+                            dep.progress=Progress(dep.log)
                         if getattr(self,'surface_checks',False):
                             self.wipe.press_retry.pitch_enabled=True
                             self.wipe.press_retry.review_slide=getattr(self,'review_slide',False)
@@ -96,6 +100,7 @@ class Chain:
                             from feedback_wrist_response import bind as sense_load
                             sense_load(self.wipe)
                             self.wipe.side_factory.settle_retry=getattr(self,'settle_retry',False)
+                            self.wipe.side_factory.verify_unload=getattr(self,'verify_unload',False)
                         if getattr(self,'early_descent',False) or getattr(self,'wrist_response',False):
                             from feedback_downstroke import bind as descend
                             descend(self.wipe,retry_only=not getattr(self,'early_descent',False))
@@ -110,7 +115,7 @@ class Chain:
                         look(self.wipe).model.positive_entry=getattr(self,'positive_entry',False)
                     if getattr(self,'transport_forecast',False):
                         from feedback_transport_hook import install as carry_look
-                        carry_look(self.wipe)
+                        carry_look(self.wipe).allow_inward=getattr(self,'inward_reach',False)
                     print('Live floor handoff',t,'from',f.close_tick,flush=True)
                 elif t-f.close_tick>=156:
                     return self.stop(t,'no sustained raised grip')

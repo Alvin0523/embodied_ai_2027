@@ -75,7 +75,7 @@ def submit(label):
         print(stamp(),job,label)
         with Path('log.md').open('a')as log:
             fcntl.flock(log,fcntl.LOCK_EX)
-            log.write(f'\n### {stamp()} · Held contact diagnostic {label}\n\nJob {job} checks the physical fidelity of raw expert controls, then four restorations with and without the previous drive targets. Only training demonstration 103 is read. Uses an isolated evaluation-format simulator. No policy training, assessment, or score during this diagnostic.\n')
+            log.write(f'\n### {stamp()} · Held contact diagnostic {label}\n\nJob {job} checks the physical fidelity of raw expert controls, four restorations with and without the previous drive targets and three preparations of a final-wall hold from 96, 32 or zero approach ticks. Only training demonstration 103 is read. Uses an isolated evaluation-format simulator. No policy training, assessment, or score during this diagnostic.\n')
 if __name__=='__main__':
     if sys.argv[1]=='prepare':prepare(sys.argv[2])
     elif sys.argv[1]=='submit':submit(sys.argv[2])

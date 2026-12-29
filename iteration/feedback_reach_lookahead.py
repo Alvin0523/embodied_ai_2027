@@ -21,6 +21,10 @@ DT = 4.0 / 50.0
 ALPHA = 1.0 - np.exp(-DT * 1400.0 / 320.0)
 TIP = .210
 HORIZON = 12
+INWARD_X = -.020
+INWARD_Y = -.255
+INWARD_HORIZON = 20
+MAX_SERVO_Y = .0095
 MAX_ROLL = .14
 MAX_TRAVEL = .060
 
@@ -201,12 +205,13 @@ class Lookahead:
                         body_vy=max(0., min(.050, (MAX_TRAVEL - translation) / DT)))
 
     def predict(self, state, accepted, target, *, tip_y=None, assist=None,
-                horizon=HORIZON, base_dt=DT):
+                horizon=HORIZON, base_dt=DT, inward=False):
         """Project a geometric servo over a short interval with frozen torso.
 
         The image-conditioned residual, contact, slipping and future base
         acceleration are omitted. Each real observation replaces the forecast.
-        Use a longer horizon only for CPU stress tests.
+        The optional inward path has a fixed, longer assessment period.
+        Other extended horizons are for offline stress tests.
         """
         if target.phase not in ("transport", "align"):
             raise ValueError("Use only above-rim transport or alignment")
@@ -219,6 +224,10 @@ class Lookahead:
         p, rot = accepted.position.copy(), accepted.rotation.copy()
         high = float(target.high)
         zone = np.array([self.workspace[0], target.workspace_y if tip_y is None else tip_y])
+        if inward:
+            if entry or tip_y != INWARD_Y or horizon != INWARD_HORIZON:
+                raise ValueError("Inward transport needs the fixed lateral target and horizon")
+            zone[0] += INWARD_X
         goal = _array(target.world_xy, (2,))
         if not np.isfinite([high, target.gap_decrease, *zone]).all():
             raise ValueError("Invalid target")
@@ -260,11 +269,15 @@ class Lookahead:
                     travel += move
                     root += state.frame[:, 1] * move
             else:
+                if inward and (q[64] <= -1.46 or distance <= .120):
+                    zone = self.workspace
                 xy = .10 * (zone - (p - TIP * measured[:, 0])[:2])
                 dz = .18 * (high - point[2])
                 if point[2] > high:
                     xy = np.clip(xy, -self.rate, self.rate)
                     dz = max(dz, min(0., max(-self.rate, hand[2]-p[2]-3*self.rate)))
+                if inward:
+                    xy[1] = max(-MAX_SERVO_Y, xy[1])
                 p += np.r_[np.clip(xy, -.010, .010), dz] + shift
             rot = new
             q = self._step(q, w, jac, p, rot)

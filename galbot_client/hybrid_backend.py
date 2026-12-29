@@ -38,6 +38,10 @@ class Profile:
     early_descent: bool = False
     review_slide: bool = False
     settle_retry: bool = False
+    inward_reach: bool = False
+    withdraw_progress: bool = False
+    seat_rebound: bool = False
+    verify_unload: bool = False
 
     def __post_init__(self):
         if self.wall not in ("corridor", "retain", "edge", "incline", "withdraw", "relief", "bridge", "egress",
@@ -47,7 +51,7 @@ class Profile:
             raise ValueError("unknown posture controller")
         if self.approach_planner not in (None,"grasp","center","place","pocket"):
             raise ValueError("unknown reach planner")
-        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry)):
+        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload)):
             raise ValueError("boolean options required")
         if (self.wrist_response or self.early_descent) and self.wall not in ("coordinated","travel","repress","supported","verified","motion","soft_load","travel_retry","pressure_window","responsive"):
             raise ValueError("wrist feedback needs a confirmed plateau")
@@ -67,6 +71,15 @@ class Profile:
             raise ValueError("unrecognized release check")
         if self.release_guard and self.insertion != "reactive":
             raise ValueError("release checks require reactive placement")
+        if self.verify_unload and not (self.wrist_response and self.settle_retry and
+                                       self.wall in ('verified','motion','soft_load')):
+            raise ValueError("unload corroboration needs measured grip and retry alignment")
+        if self.seat_rebound and not (self.verify_again and self.verify_trend):
+            raise ValueError("rebound needs visual trend and rechecking")
+        if self.inward_reach and not self.transport_forecast:
+            raise ValueError("shorter reach needs loaded wrist forecast")
+        if self.withdraw_progress and self.wall not in ('verified','motion','soft_load'):
+            raise ValueError("additional withdrawal time needs protected contact")
         if (self.reach_forecast or self.transport_forecast) and self.turn != "align_track":
             raise ValueError("reach forecast requires tracked turns")
         if self.lift not in (None, "height", "limited", "gentle", "pose", "adaptive"):
@@ -136,6 +149,9 @@ def _activate(m, profile):
         check.watch = True
         check.renewal = profile.verify_again
         check.check_late = profile.late_verification
+        if profile.seat_rebound:
+            from feedback_seat_live import Rebound
+            check.rebound = Rebound()
     c = Chain(m, retry=True, turn=profile.turn, park=profile.park, late=True, ring=True)
     c.later.margin = profile.return_margin
     c.later.hand_guard = profile.hand_guard
@@ -145,12 +161,15 @@ def _activate(m, profile):
     c.reach_forecast = profile.reach_forecast
     c.positive_entry = profile.positive_entry
     c.transport_forecast = profile.transport_forecast
+    c.inward_reach = profile.inward_reach
+    c.withdraw_progress = profile.withdraw_progress
     c.wallctl = profile.wall
     c.surface_checks = profile.surface_checks
     c.wrist_response = profile.wrist_response
     c.early_descent = profile.early_descent
     c.review_slide = profile.review_slide
     c.settle_retry = profile.settle_retry
+    c.verify_unload = profile.verify_unload
     return c
 
 

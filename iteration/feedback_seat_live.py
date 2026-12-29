@@ -64,6 +64,58 @@ def twelve_views(history):
                 and np.all(np.diff([r['elapsed'] for r in a])==4))
 
 
+class Rebound:
+    """Check for a newly unobstructed view after a simultaneous decline.
+
+    Use a fixed reference, then a disjoint moving window. Neither elapsed
+    time by itself nor the image model by itself can release this veto.
+    """
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.previous = None
+        self.reference = []
+        self.window = deque(maxlen=12)
+        self.support = 0
+
+    def vote(self, event, evidence, angle, stable):
+        t = evidence["elapsed"]
+        if self.previous != t-4:
+            self.reset()
+        x, z = evidence.get("scores"), evidence.get("displacement")
+        if not (event and event.get("elapsed") == t and t <= 956
+                and stable and abs(angle) < .45 and evidence.get("fresh")
+                and evidence.get("classic") and event.get("edge")
+                and event.get("centered") and not event.get("fallback", False)
+                and 0 <= event.get("disagreement", np.inf) < 4.
+                and event.get("rise", 0.) > .060 and z is not None and len(z) == 3
+                and z[2] > .060 and x is not None and len(x) == 3
+                and np.isfinite([*x, *z, angle, event["rise"]]).all()):
+            self.reset()
+            return False
+        self.previous = t
+        if len(self.reference) < 6:
+            self.reference.append(float(x[1]))
+            return False
+        self.window.append(tuple(x))
+        if len(self.window) < 12:
+            return False
+        a = np.asarray(self.window)
+        if self.support:
+            # Keep four new camera votes above the absolute thresholds.
+            # Test recovery from obstruction once per candidate window.
+            self.support -= 1
+            if np.all(a[-1] > [.90, .25, .975]):
+                return True
+            self.reset()
+            return False
+        if (np.all(a > [.90, .25, .975]) and a[:, 0].mean() > .95
+                and a[:, 1].min() > np.mean(self.reference) + .15):
+            self.support = 4
+        return False
+
+
 class MultiSeat:
     def __init__(self,old,corroborate=False):
         self.corroborate=corroborate
@@ -80,6 +132,7 @@ class MultiSeat:
         self.watch=False
         self.renewal=False
         self.check_late=False
+        self.rebound=None
         self.stable_frame=False
         self.recheck=None
         for kind in ('head','hand','fusion'):
@@ -136,6 +189,7 @@ class MultiSeat:
             recent=self.audit[-4:]
             if self.recheck is None and deteriorating(recent):
                 self.recheck=np.asarray(recent[0]['scores'])
+                if self.rebound is not None:self.rebound.reset()
             if self.recheck is not None:
                 if self.renewal:
                     self.audit[-1]['recovered_view']=renewed(self.audit[-1],last,angle)
@@ -157,6 +211,12 @@ class MultiSeat:
                     if self.renewal:self.extended=True
                 else:
                     self.audit[-1]['deteriorating']=True
+                    if (self.renewal and self.rebound is not None
+                            and self.rebound.vote(last,self.audit[-1],angle,self.stable_frame)):
+                        # Only the current vote. Do not clear the veto for
+                        # future images or waive the external stability check.
+                        self.audit[-1]['rebound_vote']=True
+                        return True
                     return False
         return classic or learned
 

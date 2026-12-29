@@ -100,6 +100,88 @@ def reset_at(app,data,t,augmented):
     ok=not bad and min(span.values())>16 and dx['wrist_mm']<.5 and dx['bound_deg']<.10
     return obs,dict(strict=bool(ok),failed=bad,errors=residual,span=span,initial_delta=dx)
 
+def relative_xyzw(row):
+    """Sponge rotation in the wrist frame. The archive uses xyzw for both."""
+    a,b=np.asarray(row['a'],float),np.asarray(row['r'],float)
+    v,w=-a[:3],a[3]
+    return np.r_[w*b[:3]+b[3]*v+np.cross(v,b[:3]),w*b[3]-v@b[:3]]
+
+
+def in_y_contact(row,center):
+    # Diagnostic on training states only. Contact must be sustained and the
+    # nearest cavity surface must be the positive Y face.
+    x,y,z=row['x']-center
+    height=z+.183
+    dist=np.array([x+.344,.344-x,y+.347,.347-y,height])
+    return bool(row['hit'] and np.argmin(dist)==3 and -.01<=dist[3]<=.08
+                and height<=.30)
+
+
+def streak(binary):
+    best=run=0
+    for x in binary:
+        run=run+1 if x else 0
+        best=max(best,run)
+    return best
+
+
+def warm_probe(app,data,step,report):
+    # Compare restoring just before contact versus allowing the drives and
+    # contact solver to settle along an uninterrupted expert approach.
+    x,u,_,_=data
+    center=x['rigid_object/Chamber002/root_pose'][25,:3]
+    assert np.isfinite(center).all()
+    e=app.unwrapped
+    target=3072
+    end=target+SPAN
+    reference=[expected(x,u,t)for t in range(target+1,end+1)]
+    report['approach']=[]
+    trials=[]
+    start=time.monotonic()
+    for repeat in range(3):
+        for cut in ((2976,3040,target) if repeat!=1 else (target,3040,2976)):
+            obs,initial=reset_at(app,data,cut,True)
+            warm=[]
+            for t in range(cut,target):
+                obs=step(t)
+                warm.append(current(e,obs))
+            here=current(e,obs)
+            branch=[current(e,step(i))for i in range(target,end)]
+            errors=[gap(a,b)for a,b in zip(reference,branch)]
+            peak={k:max(row[k]for row in errors)for k in errors[0]}
+            peak['relative_deg']=max(angle(relative_xyzw(a),relative_xyzw(b))
+                                     for a,b in zip(reference,branch))
+            held=all(.85<r['g']<1.665 and np.linalg.norm(r['offset']-a['offset'])<.035
+                     for r,a in zip(warm+branch,[expected(x,u,t)for t in range(cut+1,end+1)]))
+            hits=[in_y_contact(row,center)for row in branch]
+            diagnostic=bool(initial['strict'] and held and peak['rel_mm']<=3
+                            and peak['wrist_mm']<=4 and peak['sponge_mm']<=4
+                            and peak['jaw_error']<.03 and peak['relative_deg']<=2)
+            conservative=diagnostic and peak['bound_deg']<=2
+            result=dict(repeat=repeat,cut=cut,lead=target-cut,matched_at=target,
+                        initial=initial,held=bool(held),delta=gap(expected(x,u,target),here),
+                        peak=peak,geometry_match=diagnostic,strict_match=conservative,
+                        contact_bits=''.join(str(int(v))for v in hits),
+                        longest=streak(hits),supported=streak(hits)>=25,
+                        elapsed=time.monotonic()-start)
+            report['approach'].append(result)
+            trials.append(branch)
+            write(report)
+            print('approach',repeat,cut,'held',held,'strict',conservative,
+                  'relative',diagnostic,'longest +Y',result['longest'],peak,flush=True)
+
+
+    # A free-space restart also provides an independent local physics
+    # comparison at the contact time if a full raw prefix fails.
+    for row,branch in zip(report['approach'],trials):
+        i=next(i for i,v in enumerate(report['approach'])
+               if v['repeat']==row['repeat'] and v['cut']==2976)
+        if row['cut']!=2976:
+            row['against_local_approach']=compare_run(trials[i],branch)
+    write(report)
+    return trials
+
+
 def main():
     spec=json.loads((DIR/'trial.json').read_text())
     assert spec['split']=='train'and spec['span']==SPAN and spec['category']=='assisted_expert_parity'
@@ -140,6 +222,8 @@ def main():
                     write(report)
                     print('cut',at,repeat,augmented,'initial',initial['strict'],'held',held,
                           'drift',stable,'hits',hits.count('1'),'peak',peak,flush=True)
+        trials=warm_probe(app,data,step,report)
+        uninterrupted=[]
         # Contact labels are not in the archive. Kinematics alone cannot certify a reset.
         obs,initial=reset_at(app,data,0,False)
         report['begin']=initial
@@ -149,6 +233,8 @@ def main():
         for t in range(3136):
             obs=step(t)
             n=t+1
+            if 3072<n<=3072+SPAN:
+                uninterrupted.append(current(e,obs))
             if n not in (1,50,300,600,900,1200,1250,1307,1350,1396,1444,1489,1537,2000,2500,2976,3024,3088,3136):continue
             live=current(e,obs)
             dx=gap(expected(x,u,n),live)
@@ -161,6 +247,13 @@ def main():
             if n==1396 and not held:
                 report['halt']='uninterrupted raw prefix did not retain the sponge'
                 break
+        if len(uninterrupted)==SPAN:
+            center=x['rigid_object/Chamber002/root_pose'][25,:3]
+            hits=[in_y_contact(row,center)for row in uninterrupted]
+            report['continuous_y']=dict(longest=streak(hits),
+                                       contact_bits=''.join(str(int(v))for v in hits))
+            for row,branch in zip(report['approach'],trials):
+                row['against_full_prefix']=compare_run(uninterrupted,branch)
         report['completed']=True
         write(report)
         print('done',len(report['cases']),sum(x['drift_pass']for x in report['cases']),flush=True)

@@ -53,6 +53,17 @@ try:
                     assert state.settle_retry==selected.settle_retry
                 if hasattr(selected,'review_slide'):
                     assert state.review_slide==selected.review_slide
+                if hasattr(selected,'verify_unload'):
+                    assert state.verify_unload==selected.verify_unload
+                    if selected.verify_unload:
+                        from feedback_wrist_response import unloading
+                        assert unloading([],0,48,.008) is None
+                if hasattr(selected,'inward_reach'):
+                    assert state.inward_reach==selected.inward_reach
+                    assert state.withdraw_progress==selected.withdraw_progress
+                    if selected.seat_rebound:
+                        from feedback_seat_live import Rebound
+                        assert callable(Rebound.vote)
                 assert state.transport_forecast==selected.transport_forecast
                 assert state.reach_forecast==selected.reach_forecast
             if selected.release_guard=='intent':

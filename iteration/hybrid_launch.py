@@ -15,6 +15,18 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-contact':
+        rows=plan_for('whole-carry')
+        early=(591,9666,9061,7458,5213,9874,1393,2725)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,settle_retry=True,verify_unload=True) for r in rows]
+    if key=='whole-carry':
+        # Keep the leading early and late policy fixed. Recheck obstruction
+        # after release and geometrically stalled sponge transfers only.
+        rows=plan_for('whole-verified')
+        early=(1495,2725,4314,331,5759,5213,591)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,inward_reach=True,withdraw_progress=True,seat_rebound=True) for r in rows]
     if key=='whole-align':
         rows=plan_for('whole-slide')
         early=(5213,9874,9061,591,7272,1393)
@@ -560,7 +572,7 @@ def pilot_handoff(jobs,prior,root,key):
     """Reuse a single GPU after ALL array elements finish, even across restarts."""
     from shared_slots import throttle
     from hybrid_budget import serial_parents
-    parent={'whole-motion':'recheck-pairs','unwind-pairs':'fixture-pairs','whole-soft':'wrist-level','whole-intent':'whole-sensing','whole-slide':'whole-support','whole-align':'whole-verified'}[key]
+    parent={'whole-motion':'recheck-pairs','unwind-pairs':'fixture-pairs','whole-soft':'wrist-level','whole-intent':'whole-sensing','whole-slide':'whole-support','whole-align':'whole-verified','whole-carry':'whole-motion','whole-contact':'unwind-pairs'}[key]
     assert root==H/key and re.fullmatch('[0-9]+',prior)
     assert (H/parent/'job.id').read_text().strip()==prior
     for path in H.glob('*/predecessor.txt'):
@@ -609,7 +621,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 from shared_slots import throttle
                 assert throttle(predecessor,prev[0][0])==3
                 dep=['--dependency=afterany:'+predecessor]
-        elif predecessor is not None and key in ('whole-motion','unwind-pairs','whole-soft','whole-intent','whole-slide','whole-align'):
+        elif predecessor is not None and key in ('whole-motion','unwind-pairs','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'):
             assert cap==1
             dep=pilot_handoff(jobs,predecessor,root,key)
         elif predecessor is not None and key in ('rl-wall-a','rl-wall-b'):
@@ -630,9 +642,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align')
+        parallel=key in ('whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
-            assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align'))
+            assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
             for i in range(10):assert cases(plan,i)==(2*i,2*i+1)
         dual=paired or parallel
@@ -820,6 +832,12 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-contact':
+                log.write(f'\n### {stamp()} · Distinguish brief wrist motion from sustained contact\n\nJob {job}. Use r16 plus r15 wrist alignment and a new two-sided check after the first final-wall retreat. Only suppress a retry for a measured release of finger and tracking displacement after sustained depression. Check a bend that reverses during the requested hold for re-entry with the existing load, approach and withdrawal limits. No extra pressing time or depth. Same profile on all 20 starts, at most {slots} GPUs. Count new and suppressed decisions separately from actual wipe and final scores.\n')
+                return
+            if key=='whole-carry':
+                log.write(f'\n### {stamp()} · Recovery after camera obstruction or slow arm motion\n\nJob {job}. Fixed r10 profile plus a new multiview rebound check during a decline veto, a guarded forecast for a shorter sponge reach and a bounded extension while withdrawal is measurably progressing. No direct change to pressure, placement or completion criteria. Compare 20 starts against both r10 and r07 and inspect actual triggers separately. Up to {slots} GPUs, two isolated simulations per GPU.\n')
                 return
             if key=='whole-align':
                 log.write(f'\n### {stamp()} · Let weak final-wall contacts settle after withdrawal\n\nJob {job}. Compare to r14. Verify the same clearance and grip before starting another approach. If the rearward tracking correction is cancelled by the old position target, shorten the forward lead up to 0.75 mm per update and 2.5 mm total. Keep timing and all stability bounds. Also check a short reach with small wrist bend and no detected linkage load. Count actual interventions, acknowledged wall contacts and carry-through on all starts. Up to {slots} GPUs.\n')

@@ -257,6 +257,9 @@ class Faces:
                 return target
             grace=(getattr(self,'finish_streak',False) and old=='clear_x'
                    and self.good>1 and t-self.stage<=280)
+            if old=='clear_x' and hasattr(self,'check_clearance'):
+                moving=self.check_clearance(self,t,float(np.linalg.norm(gap)),lag,sample)
+                grace=grace or moving
             if t-self.stage>260 and not grace:
                 self.stop(t,'incomplete withdrawal')
                 return target
