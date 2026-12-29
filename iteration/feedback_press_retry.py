@@ -234,6 +234,7 @@ class Again:
         self.light=False
         self.review_slide=False
         self.shear_check=False
+        self.wall_pivot=False
         self.shear_pose=False
         self.pad_history=[]
         self.observe_extra=False
@@ -401,6 +402,19 @@ class Again:
                 abs(q[64])<.59 and t-self.started<60 and .407<actual<.638 and .41<request<.638):
             self.finish(t,'pose limit')
             return row
+        if (self.pitch and self.wall_pivot and self.shear_check and
+                self.protect_retry and self.confirmed_slide):
+            # A free local pitch can be undone by the usual tilt correction
+            # when approaching again. Measure a settled pivot in the wall
+            # frame, and retain it for just this second approach.
+            if (w.near is None or abs(w.near.total)>=1.e-6 or lag>=.020 or angle>=.105
+                    or not np.isfinite(np.r_[point,now.ravel(),request,actual]).all()):
+                self.finish(t,'folded pivot clearance')
+                return row
+            if self.free_pitch is None:
+                self.free_pitch=UnloadedPitch(t,point)
+                self.log.append(dict(tick=t,action='wall_pivot',retreat=x,remaining=left))
+            return self.free_pitch.command(self,w,previous,row,t,frame,local,point,now,goal,lag,angle)
         if self.pitch:
             # Four small local -Y rotations, keeping the commanded tip fixed.
             step=float(np.clip(.020-self.spent,0.,.005))

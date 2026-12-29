@@ -50,6 +50,8 @@ try:
                 assert state.later.brake_margin==selected.brake_margin
                 if hasattr(selected,'touch_feedback'):
                     assert state.touch_feedback==selected.touch_feedback
+                if hasattr(selected,'wall_pivot'):
+                    assert state.wall_pivot==selected.wall_pivot
                 if hasattr(selected,'final_support'):
                     assert state.final_support==selected.final_support
                 if hasattr(selected,'shear_check'):

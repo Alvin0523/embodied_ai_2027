@@ -15,6 +15,8 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-tangent':
+        return [dict(r,wall_pivot=True) for r in plan_for('whole-shear')]
     if key=='whole-restraint':
         # The five prior unnecessary stops and a full-score check run first.
         # Every participant gets the same configuration and limits.
@@ -751,7 +753,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-restraint','whole-shear','whole-focus','whole-envelope','whole-supported','whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-tangent','whole-restraint','whole-shear','whole-focus','whole-envelope','whole-supported','whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -941,6 +943,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-tangent':
+                log.write(f'\n### {stamp()} · Keep the adjustment after a confirmed first-wall slide\n\nJob {job} retains whole-shear detection and the existing measured pressure and exit limits. After an unloaded folded slide, wait for actual settling, pivot about the wall tangent instead of the wrist axis and verify settled motion before one new approach. Preserve the unloaded orientation through that attempt. Record requests, physical response, surface credit, complete wipes and total score. At launch at most {slots} GPUs.\n')
                 return
             if key=='whole-restraint':
                 log.write(f'\n### {stamp()} · Suppress redundant retries on the last wall\n\nJob {job} checks the whole-sensing settings on all 20 starts in the current runtime. Ignore global depth alone as evidence of a missed normal dwell. Accept repeated finger strain at a steady tip as evidence against an optional second press. Keep pressure, image validity, withdrawal, release and post-wipe stages intact. Count confirmed first contacts, missed contacts, avoided retries, successful withdrawals and finished episodes. Initial limit {slots} GPUs.\n')

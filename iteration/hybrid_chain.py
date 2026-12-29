@@ -98,6 +98,7 @@ class Chain:
                         if getattr(self,'surface_checks',False):
                             self.wipe.press_retry.pitch_enabled=True
                             self.wipe.press_retry.shear_check=getattr(self,'shear_check',False)
+                            self.wipe.press_retry.wall_pivot=getattr(self,'wall_pivot',False)
                             self.wipe.press_retry.finger_clearance=getattr(self,'finger_clearance',False)
                             self.wipe.press_retry.free_roll=getattr(self,'free_roll',False)
                             self.wipe.press_retry.review_slide=getattr(self,'review_slide',False)
