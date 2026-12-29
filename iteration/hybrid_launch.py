@@ -15,6 +15,12 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-feedback':
+        rows=plan_for('whole-verified')
+        # Scheduling order only. No scene information goes into either correction.
+        early=(331,3869,7272,591,5213,9874,4150,2725,1393,9061)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,free_roll=True,calibrated_retry=True) for r in rows]
     if key=='whole-release':
         rows=plan_for('whole-verified')
         # Prioritize previous clearance, heading and installation stalls.
@@ -663,7 +669,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -854,6 +860,8 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
                 return
+            if key=='whole-feedback':
+                log.write(f'\n### {stamp()} · Restore wall contact after a verified miss signal\n\nJob {job} evaluates both corrections on all 20 development starts. A slipping first-wall press with two low headings can trigger a small unloaded shaft roll. A final press with weak wrist and finger response can trigger a new approach after full withdrawal. The stationary residual must match the same arm before its original approach when the fixed tolerance cannot be achieved. All original force cutoffs and single-retry limits remain. Quantify fresh contacts after each intervention and full scores with paired losses. At most {slots} GPUs and two isolated sessions per GPU.\n')
             if key=='whole-release':
                 log.write(f'\n### {stamp()} · Replacement clearance and closing handoff\n\nJob {job} repeats the same lead on all 20 development starts. Before releasing the replacement it leaves every command unchanged. In a narrow finger reload window after opening, shorten the existing lift offset. If eligible after confirmed seating, clear the hands and correct heading in place before starting the learned route. Verify action changes and actual placement and closure, including all regressions. Up to {slots} GPUs with two sessions per GPU.\n')
             if key=='whole-pressure':

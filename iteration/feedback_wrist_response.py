@@ -96,6 +96,65 @@ def shallow_bend(d):
                 and d.get('bend',1.)<.0028 and d.get('reach',0.)>.220)
 
 
+def finger_load(history,c,r):
+    """Median linkage excursion during a press relative to the two free windows."""
+    if c is None or r is None or not 32<=r-c<=56:return None
+    a=np.asarray(history,dtype=np.float64)
+    if a.ndim!=2 or a.shape[1]!=7:return None
+    a=a[(a[:,0]>=c-48)&(a[:,0]<=r+44)]
+    if (not np.array_equal(a[:,0],np.arange(c-48,r+45,4)) or
+            not np.isfinite(a).all() or not np.all(a[:,-1]==1)):return None
+    t=a[:,0]
+    before=np.median(a[t<=c-32,1:-1],axis=0)
+    after=np.median(a[t>=r+28,1:-1],axis=0)
+    h=(t>=c)&(t<=r)
+    bias=before+(after-before)*(t[h,None]-c+40)/(r-c+76)
+    return float(np.median(np.max(np.abs(a[h,1:-1]-bias),axis=1)))
+
+
+def possible_miss(f):
+    """A weak wrist response alone cannot initiate a calibrated retry."""
+    d=f.get('deflection')or{}
+    cue=f.get('unloading')
+    amp=f.get('finger_load')
+    if (not d or not cue or cue.get('supported',True) or amp is None
+            or not 0.<=amp<.0008 or f.get('link_support') is not None):return False
+    return bool(d.get('weak_bend') or shallow_bend(d) or cue.get('reversal'))
+
+
+def approach_reference(samples,t):
+    """Estimate the normal bias in this arm posture before the initial pass."""
+    a=np.asarray(samples,dtype=np.float64)
+    if (a.shape!=(4,3) or not np.isfinite(a).all() or not np.all(a[:,2]==1)
+            or not np.array_equal(a[:,0],np.arange(t-12,t+1,4))
+            or np.max(np.abs(a[:,1]))>=.006 or np.ptp(a[:,1])>=.0035):return None
+    lead=float(np.median(a[:,1]))
+    return lead if .0025<lead<.0042 else None
+
+
+def steady_reference(f,body_step,xy_lag,withdrawn):
+    """Only interpret a stable residual in fully unloaded space.
+
+    Preserve all contact and grip limits. After at least 80 ticks of settling,
+    compare the motionless arm to its own pre-approach reading. No approach
+    without a valid reference and a weak response from both sensors.
+    """
+    prior=f.get('prior_press')or{}
+    ref=f.get('initial_offset')
+    if (prior.get('reason')!='dwell' or not f.get('weak_contact') or ref is None
+            or not .0025<ref<.0042 or not 0<=body_step<.001 or not 0<=xy_lag<.006
+            or not .070<withdrawn<.174 or f.get('retry_align') is None):return False
+    samples=f.get('settling',[])[-5:]
+    if len(samples)!=5:return False
+    t=samples[-1]['t']
+    if not 80<=t-f['retry_align']<=116:return False
+    a=np.array([[x['t'],x['dz'],x['normal'],x['motion']]for x in samples],float)
+    return bool(np.isfinite(a).all() and np.array_equal(a[:,0],np.arange(t-16,t+1,4))
+        and np.max(np.abs(a[:,1]))<.0015 and np.max(np.abs(a[:,3]))<.00020
+        and np.all((a[:,2]>.0025)&(a[:,2]<.004))
+        and np.ptp(a[:,2])<.00035 and abs(float(np.median(a[:,2]))-ref)<.0006)
+
+
 def align_unload(f,elapsed,body_step,xy_lead,remaining):
     """Shorten the forward lead only after the original unload and descent.
 
@@ -198,8 +257,14 @@ class WristCheck(Retest):
                     and -.00025<=motion<=.00065 and self.body_step<.002)
         self.retry_previous=p[:2].copy()
         self.retry_last_tick=t
+        f['settling'].append(dict(t=t,dz=dz,motion=motion,normal=normal,ready=0))
+        if getattr(self,'calibrated_retry',False) and not stable:
+            if steady_reference(f,self.body_step,np.linalg.norm(lag[:2]),
+                                float((self.back-p[:2])@self.normal)):
+                stable=True
+                f['settling'][-1]['matched_reference']=True
         self.good=self.good+1 if stable else 0
-        f['settling'].append(dict(t=t,dz=dz,motion=motion,normal=normal,ready=self.good))
+        f['settling'][-1]['ready']=self.good
         if self.good>=2:
             self.phase='approach'
             self.retry_align=False
@@ -246,6 +311,9 @@ class WristCheck(Retest):
         # A well-loaded sponge can stop short when the base is closer to
         # the wall. Reaching a global depth alone does not identify force.
         if getattr(self,'link_check',False) and f.get('link_support') is not None:return False
+        if getattr(self,'calibrated_retry',False):
+            f['weak_contact']=possible_miss(f)
+            return f['weak_contact']
         key='weak_bend' if getattr(self,'load_only',False) else 'weak'
         weak=((getattr(self,'settle_retry',False) and shallow_bend(f.get('deflection')))
               or (f.get('deflection')or {}).get(key,False))
@@ -260,12 +328,15 @@ class WristCheck(Retest):
         self.shaft=None
         self.linkage=None
         self.unloaded=None
+        self.finger_pos=None
         if self.faces and self.faces[-1]['face']=='y_pos':
             if getattr(self,'link_check',False):
                 joints=np.asarray(obs['joint_pos'],dtype=np.float64)
                 if joints.shape==(77,):
                     self.linkage=(joints[69]-joints[76],joints[71]+joints[75])
-                    if getattr(self,'verify_unload',False):
+                    if getattr(self,'calibrated_retry',False):
+                        self.finger_pos=joints[[69,70,71,75,76]]
+                    if getattr(self,'verify_unload',False) or getattr(self,'calibrated_retry',False):
                         self.unloaded=(joints[69],joints[70]-joints[71],prev[7:10].copy())
             q=obs['eef_quat'][1]
             if np.isfinite(q).all() and .995<np.linalg.norm(q)<1.005:
@@ -276,6 +347,14 @@ class WristCheck(Retest):
 
     def advance(self,t,p,local,target,sample):
         self._finger_tick=sample['tick']
+        calibrated=getattr(self,'calibrated_retry',False)
+        if (calibrated and self.phase=='align' and self.faces and
+                self.faces[-1]['face']=='y_pos' and not self.faces[-1].get('prior_press')):
+            if not hasattr(self,'offsets'):self.offsets=deque(maxlen=4)
+            safe=bool(sample['fresh'] and sample['aligned'] and sample['state']=='held'
+                      and self.gate.retained() and not self.missing and self.halt is None)
+            normal=float((self.frame@(target-local))[:2]@self.normal)
+            self.offsets.append((t,normal,int(safe)))
         if self.faces and self.faces[-1]['face']=='y_pos' and self.phase in ('approach','contact','retreat'):
             f=self.faces[-1]
             if not f.get('prior_press'):
@@ -285,7 +364,11 @@ class WristCheck(Retest):
                       and sample['state']=='held' and self.gate.retained() and not self.missing
                       and self.halt is None)
                 self.shaft_window.append((t,self.shaft,depth,int(safe)))
-                if getattr(self,'verify_unload',False):
+                if calibrated:
+                    if not hasattr(self,'finger_window'):self.finger_window=deque(maxlen=64)
+                    if self.finger_pos is not None:
+                        self.finger_window.append((t,*self.finger_pos,int(safe)))
+                if calibrated or getattr(self,'verify_unload',False):
                     if not hasattr(self,'unload_window'):self.unload_window=deque(maxlen=64)
                     if self.unloaded is not None:
                         closure,flex,accepted=self.unloaded
@@ -303,13 +386,19 @@ class WristCheck(Retest):
                     result=response(self.shaft_window,f.get('contact'),f['retreat'])
                     if result is not None:
                         f.update(deflection=result)
-                        if getattr(self,'verify_unload',False):
+                        if calibrated:
+                            f['finger_load']=finger_load(self.finger_window,f.get('contact'),f['retreat'])
+                        if calibrated or getattr(self,'verify_unload',False):
                             cue=unloading(self.unload_window,f.get('contact'),f['retreat'],self.rate)
                             if cue is not None:f['unloading']=cue
                         if getattr(self,'link_check',False):
                             f['link_support']=loaded_fingers(self.link_window,f.get('contact'),f['retreat'])
                             f['avoided_retry']=bool(f['link_support'] is not None and result['weak_bend'])
         row=super().advance(t,p,local,target,sample)
+        if (calibrated and self.phase=='approach' and self.faces and
+                self.faces[-1]['face']=='y_pos' and self.faces[-1].get('approach')==t
+                and not self.faces[-1].get('prior_press')):
+            self.faces[-1]['initial_offset']=approach_reference(getattr(self,'offsets',()),t)
         if getattr(self,'soft_contact',False):
             from feedback_pressure_window import ease_once
             return ease_once(self,t,p,local,target,row)

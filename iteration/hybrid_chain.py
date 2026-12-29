@@ -95,6 +95,7 @@ class Chain:
                         if getattr(self,'surface_checks',False):
                             self.wipe.press_retry.pitch_enabled=True
                             self.wipe.press_retry.finger_clearance=getattr(self,'finger_clearance',False)
+                            self.wipe.press_retry.free_roll=getattr(self,'free_roll',False)
                             self.wipe.press_retry.review_slide=getattr(self,'review_slide',False)
                             self.wipe.floor_response.delayed=True
                         if getattr(self,'wrist_response',False):
@@ -103,6 +104,7 @@ class Chain:
                             self.wipe.side_factory.settle_retry=getattr(self,'settle_retry',False)
                             self.wipe.side_factory.verify_unload=getattr(self,'verify_unload',False)
                             self.wipe.side_factory.retry_after_pressure=getattr(self,'retry_after_pressure',False)
+                            self.wipe.side_factory.calibrated_retry=getattr(self,'calibrated_retry',False)
                         if getattr(self,'early_descent',False) or getattr(self,'wrist_response',False):
                             from feedback_downstroke import bind as descend
                             descend(self.wipe,retry_only=not getattr(self,'early_descent',False))

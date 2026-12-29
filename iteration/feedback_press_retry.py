@@ -91,7 +91,8 @@ def pivot_about_world_y(goal,frame,step):
 class UnloadedPitch:
     """Small free-space correction, only after the ordinary withdrawal."""
 
-    def __init__(self,t,point):
+    def __init__(self,t,point,*,shaft_roll=False):
+        self.shaft_roll=shaft_roll
         self.start=t
         self.last=point.copy()
         self.atrest=self.ready=0
@@ -131,6 +132,8 @@ class UnloadedPitch:
                 return previous.copy()
             self.rotation=now.copy()
             self.origin=point.copy()
+        if self.shaft_roll:
+            return self.turn(owner,w,previous,row,t,frame,point,now,goal,lag,angle,motion)
         observed=R.from_matrix(now@self.rotation.T).as_rotvec()
         drift=float(np.linalg.norm(point-self.origin))
         if drift>.004 or np.linalg.norm(observed[[0,2]])>.024 or not -.008<observed[1]<.036:
@@ -149,6 +152,45 @@ class UnloadedPitch:
         self.ready=self.ready+1 if good else 0
         owner.log.append(dict(tick=t,action='free_pitch',step=step,observed=float(observed[1]),
                               drift=drift,lag=lag,angle=angle,ready=self.ready))
+        if self.ready>=3:
+            w.near.keep_unloaded_pose=True
+            owner.rearm(w,t)
+        return out
+
+    def turn(self,owner,w,previous,row,t,frame,point,now,goal,lag,angle,motion):
+        """Roll only about the unloaded shaft. Keep the accepted wrist centre."""
+        def reject(reason):
+            owner.finish(t,reason)
+            return row
+        observed=R.from_matrix(self.rotation.T@now).as_rotvec()
+        drift=float(np.linalg.norm(point-self.origin))
+        actual=heading(now)
+        desired=frame@goal.as_matrix()*[1.,-1.,-1.]
+        request=heading(desired)
+        if (not np.isfinite(np.r_[observed,actual,request,drift,lag,angle]).all()
+                or drift>.004 or np.linalg.norm(observed[1:])>.024
+                or not -.008<observed[0]<.106 or not .28<actual<.565
+                or not .28<request<.555 or lag>=.020 or angle>=.080):
+            return reject('shaft roll drift')
+        if not self.total and max(actual,request)>=.50:
+            return reject('shaft already turned')
+        step=float(np.clip(min(.09-self.total,.55-request),0.,.020))
+        target=goal*R.from_rotvec([step,0.,0.])
+        after=frame@target.as_matrix()*[1.,-1.,-1.]
+        if (step>1.e-6 and not (request<heading(after)<.555
+                and R.from_matrix(now.T@after).magnitude()<.080)):
+            return reject('shaft roll limit')
+        out=previous.copy()
+        out[10:14]=target.as_quat()
+        self.total+=step
+        owner.spent=self.total
+        good=(step<.0001 and .50<actual<.56 and abs(actual-request)<.025
+              and .035<observed[0]<.104 and lag<.009 and angle<.040
+              and motion<.0015 and drift<.0035)
+        self.ready=self.ready+1 if good else 0
+        owner.log.append(dict(tick=t,action='free_roll',step=step,measured=float(actual),
+            requested=float(heading(after)),observed=float(observed[0]),drift=drift,lag=lag,
+            angle=angle,ready=self.ready))
         if self.ready>=3:
             w.near.keep_unloaded_pose=True
             owner.rearm(w,t)
@@ -200,7 +242,8 @@ class Again:
     def apply(self,w,obs,previous,row,sample):
         p=w.pressure
         t=w.diag
-        if (self.finger_clearance and p is not None and not self.closed and
+        clearance=self.finger_clearance or getattr(self,'free_roll',False)
+        if (clearance and p is not None and not self.closed and
                 p.phase in ('wall','dwell','exit') and w.sides is None):
             q=obs['joint_pos']
             valid=bool(sample['tick']==t and _fresh(sample) and sample['state']=='held'
@@ -285,12 +328,14 @@ class Again:
         if not clear:
             if self.started is not None:self.finish(t,'unload guard')
             return row
-        if self.finger_clearance and self.flag and self.light and w.near is not None:
+        if clearance and self.flag and self.light and w.near is not None:
             pose=free_pitch_posture(q,actual,request)
-            if (self.started is None and pose and .029<x<.055 and .040<left<.11
+            shaft=bool(getattr(self,'free_roll',False) and max(actual,request)<.50)
+            if (self.started is None and (self.finger_clearance or shaft)
+                    and pose and .029<x<.055 and .040<left<.11
                     and lag<.021 and angle<.105 and abs(w.near.total)<1.e-6):
                 self.started=t
-                self.free_pitch=UnloadedPitch(t,point)
+                self.free_pitch=UnloadedPitch(t,point,shaft_roll=shaft)
                 self.log.append(dict(tick=t,action='free_start',retreat=x,remaining=left))
             if self.free_pitch is not None:
                 if not (pose and x>.025 and left>.024 and abs(w.near.total)<1.e-6):
