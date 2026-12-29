@@ -50,6 +50,8 @@ try:
                 assert state.later.brake_margin==selected.brake_margin
                 if hasattr(selected,'touch_feedback'):
                     assert state.touch_feedback==selected.touch_feedback
+                if hasattr(selected,'shear_check'):
+                    assert state.shear_check==selected.shear_check
                 if hasattr(selected,'focus_lid'):
                     assert (state.p.guard.focus is not None)==selected.focus_lid
                 if hasattr(selected,'placement_envelope'):

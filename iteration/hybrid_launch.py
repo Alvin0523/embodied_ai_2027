@@ -15,6 +15,11 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-shear':
+        rows=plan_for('whole-cleaning')
+        early=(4150,1495,5532,8365,7745,331,9350,3869)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,shear_check=True) for r in rows]
     if key=='whole-focus':
         return [dict(r,focus_lid=True) for r in plan_for('whole-cleaning')]
     if key=='whole-envelope':
@@ -739,7 +744,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-focus','whole-envelope','whole-supported','whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-shear','whole-focus','whole-envelope','whole-supported','whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -929,6 +934,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-shear':
+                log.write(f'\n### {stamp()} · Look for a sideways slip with low finger load\n\nJob {job} changes only detection on the first wall of whole-cleaning. On folded approaches require sustained lateral drift, reduced visible pad area, fresh held observations and little finger strain, including during withdrawal. Use the original clearance, pitch, second-approach and retraction checks. At most one second press. Count detections, verified re-approaches, recovered surface points and final scores. Up to {slots} GPUs at launch.\n')
                 return
             if key=='whole-focus':
                 log.write(f'\n### {stamp()} · Test lid visibility across backgrounds\n\nJob {job} changes only the camera evidence for whole-cleaning on the same 20 starts. Following left-arm transfer, require a settled lid, two confident networks over fresh views, persistent central template agreement and continued broad-view evidence. Record extra permissions, actual opening order, extraction, complete wipes and full score. At launch up to {slots} GPUs.\n')

@@ -197,6 +197,33 @@ class UnloadedPitch:
         return out
 
 
+def pad_slide(history,samples,t,reference):
+    """Corroborate a folded-arm slip after unloading has begun.
+
+    Use only wrist marker area, grip, lateral tip motion and finger linkage
+    strain. Check for delayed loading through 56 ticks. This is a request to
+    use the existing withdrawal checks, never a direct movement command.
+    """
+    if len(history)<23 or len(samples)!=11:return False
+    a=np.asarray(history[-23:],float)
+    b=np.asarray(samples,float)
+    if (a.shape!=(23,6) or b.shape!=(11,7) or not np.isfinite(a).all()
+            or not np.isfinite(b).all() or not np.isfinite(reference)
+            or not np.array_equal(a[:,0],np.arange(t-88,t+1,4))
+            or not np.array_equal(b[:,0],np.arange(t-56,t-15,4))
+            or not np.all(a[:,4]==1) or not np.all(b[:,4:]==1)
+            or not np.all((a[:,5]>400)&(a[:,5]<1050))):
+        return False
+    load=np.linalg.norm(a[:,1:4]-np.median(a[:4,1:4],axis=0),axis=1)
+    area_loss=np.median(a[3:7,5])-np.median(a[14:17,5])
+    drift=b[:,2]-b[0,2]
+    jaw=b[7:,3]-reference
+    return bool(np.median(load[8:13])<.002 and np.max(load[15:])<.004
+                and area_loss>25. and drift[7]<-.002 and drift[10]<drift[7]
+                and np.all(np.abs(b[7:,1]-b[0,1])<.001)
+                and np.all((jaw>.0008)&(jaw<.005)))
+
+
 class Again:
     def __init__(self,*,pitch_retry=False):
         self.pitch_enabled=pitch_retry
@@ -206,6 +233,9 @@ class Again:
         self.links=[]
         self.light=False
         self.review_slide=False
+        self.shear_check=False
+        self.shear_pose=False
+        self.pad_history=[]
         self.observe_extra=False
         self.confirmed_slide=False
         self.folded=self.late=self.pitch=False
@@ -243,6 +273,20 @@ class Again:
         p=w.pressure
         t=w.diag
         clearance=self.finger_clearance or getattr(self,'free_roll',False)
+        if (self.shear_check and self.protect_retry and not self.closed and p is not None
+                and p.phase in ('wall','dwell','exit') and w.sides is None):
+            q=obs['joint_pos']
+            marker=sample.get('detection')
+            valid=bool(sample['tick']==t and _fresh(sample) and sample['state']=='held'
+                       and w.gate.retained() and marker is not None and len(marker)==3)
+            self.pad_history.append((t,float(q[70]+q[72]),float(q[69]-q[76]),float(q[71]+q[75]),
+                                     int(valid),float(marker[2]) if valid else 0.))
+            self.pad_history=self.pad_history[-23:]
+            if (self.shear_pose and p.wall_touch is not None and p.phase=='exit'
+                    and p.age-4-p.wall_touch==56):
+                weak=pad_slide(self.pad_history,self.samples,t,p.side_load)
+                self.log.append(dict(tick=t,action='pad_slide',requested=weak))
+                if weak:self.confirmed_slide=True
         if (clearance and p is not None and not self.closed and
                 p.phase in ('wall','dwell','exit') and w.sides is None):
             q=obs['joint_pos']
@@ -280,9 +324,11 @@ class Again:
                 if self.pitch_enabled:
                     yaw=heading(R.from_quat(obs['eef_quat'][1]).as_matrix())
                     self.folded=folded_at_dwell(obs['joint_pos'],yaw)
+                    self.shear_pose=bool(self.shear_check and self.protect_retry
+                                         and further_fold(obs['joint_pos'],yaw))
                     self.observe_extra=bool(self.review_slide and self.protect_retry
                                             and further_fold(obs['joint_pos'],yaw))
-            if age<=28 or ((self.folded or self.observe_extra) and age<=40):
+            if age<=28 or ((self.folded or self.observe_extra or self.shear_pose) and age<=40):
                 self.samples.append(observation(sample,point))
             if age==28 and self.first is not None:
                 self.flag=lateral_slip(self.samples,p.side_load)
