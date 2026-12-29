@@ -88,6 +88,17 @@ def report(tag='whole-client',sha='ba75ad6275f5b0d648bca8d88d176b2cc575fd6e7f7ba
     for i,c in enumerate(plan):
         assert c['interface']=='participant' and c['rng']==3982
         new=check(home,i,job,c,True)
+        if tag=='whole-support' and i==7 and job=='102642':
+            from feedback_development_restart import RESUME, PIN, check_interruption, retry_meta
+            assert sha==PIN and new=='started' and check_interruption()==c
+            new='gRPC timeout, retry pending'
+            if (RESUME/'attempt.json').exists():
+                second=retry_meta()
+                new=check(RESUME,i,second,c,True)
+                if isinstance(new,str):
+                    new=f'gRPC timeout, retry {second} {new}'
+                else:
+                    new.update(rerun_of=job+'_'+str(i),prior_error='gRPC timeout after five points')
         old=fixed[c['scene']]
         audit.append(dict(start=c['scene'],previous=old,current=new))
         if type(new)==str:
@@ -97,6 +108,8 @@ def report(tag='whole-client',sha='ba75ad6275f5b0d648bca8d88d176b2cc575fd6e7f7ba
             hits=' '.join('✓'if f else '·' for f in new['faces'])
             label=f"[{new['label']}]({new['summary']})"
             why=flags or new['reason']
+            if 'rerun_of' in new:
+                why+=' · retry of '+new['rerun_of']+' after gRPC timeout'
             combined.append(f"| {label} | {c['scene']} | {old['score']} | {new['score']} | {new['score']-old['score']:+} | {hits} | {why} |")
     seen=[p for p in audit if type(p['current'])==dict]
     n=len(seen)

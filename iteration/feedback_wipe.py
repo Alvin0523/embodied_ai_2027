@@ -204,6 +204,16 @@ class TightSides(ReachSides):
     focus='tight'
 
 def install(agent,variant):
+    if variant in ('supported','verified','motion','soft_load'):
+        from feedback_pressure_window import install as guarded
+        w=guarded(install(agent,'repress'),far_only=True)
+        w.side_factory.load_only=True
+        w.side_factory.link_check=(variant in ('verified','motion','soft_load'))
+        w.side_factory.motion_check=(variant in ('motion','soft_load'))
+        w.side_factory.soft_contact=(variant=='soft_load')
+        w.floor_response.check_impulse=(variant=='soft_load')
+        w.press_retry.protect_retry=True
+        return w
     if variant in ('pressure_window','responsive'):
         from feedback_pressure_window import install as guarded
         return guarded(install(agent,'travel_retry' if variant=='responsive' else 'travel'))

@@ -37,6 +37,25 @@ def loaded_since_seating(samples,fall):
     return bool(np.max(abs(change[:6]))<.003 and any(np.min(change[i:i+3])>=.003 for i in range(6,9))
                 and np.max(abs(change))<.030)
 
+def late_impact(samples,fall):
+    """Load that starts in the second half of an observed landing.
+
+    Some sponge contacts begin too late for the original three-sample load
+    plateau. Detect one bounded impulse with sustained residual deflection.
+    A positive result can only extend the unchanged seat command once.
+    """
+    if len(samples)<18 or not np.isfinite(fall) or not .005<=fall<.025:return False
+    a=samples[-18:]
+    if not all(_fresh(s)and s['state']=='held' and s['tick']==a[-1]['tick']-4*(17-i)
+               for i,s in enumerate(a)):return False
+    angles=np.array([s['angle']for s in a],dtype=float)
+    if not np.isfinite(angles).all():return False
+    load=np.median(angles[:3])-angles[7:]
+    return bool(np.max(abs(load[:6]))<.002 and np.max(abs(load))<.012 and
+                np.max(load[6:])>=.003 and np.count_nonzero(load[6:]>=.001)>=3
+                and np.median(load[-3:])>=.001)
+
+
 class Floor:
     """Permit a single second downward approach inside the measured rim."""
     def __init__(self):
@@ -44,6 +63,7 @@ class Floor:
         self.requested=False
         self.log=[]
         self.delayed=False
+        self.check_impulse=False
         self.observed=None
 
     def prepare(self,w,obs,sample):
@@ -58,10 +78,18 @@ class Floor:
         if self.delayed and p.phase=='seat' and p.age-p.touch==40 and self.observed==p.touch:
             # A late change in grip after the camera requested more observation
             # can warrant another 16 ticks at the unchanged seat command.
-            if w.gate.retained() and loaded_since_seating(w.gate.samples,self.fall):
+            if not w.gate.retained():return
+            action=None
+            if loaded_since_seating(w.gate.samples,self.fall):
+                action='late_load'
+            elif (self.check_impulse and sample['tick']==w.diag
+                  and w.gate.samples[-1]['tick']==w.diag
+                  and late_impact(w.gate.samples,self.fall)):
+                action='late_impact'
+            if action is not None:
                 p.press_min=15
                 p.hold_limit=56
-                self.log.append(dict(tick=w.diag,action='late_load',extra=16,
+                self.log.append(dict(tick=w.diag,action=action,extra=16,
                                      fall=self.fall))
             return
         if not ((p.phase=='seat' and p.age-p.touch==20) or (p.phase=='settle' and self.requested)):return

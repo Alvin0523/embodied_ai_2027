@@ -15,6 +15,47 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-align':
+        rows=plan_for('whole-slide')
+        early=(5213,9874,9061,591,7272,1393)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,settle_retry=True) for r in rows]
+    if key=='whole-slide':
+        rows=plan_for('whole-intent')
+        early=(1495,4150,331,8365,5213,9874,591)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,review_slide=True) for r in rows]
+    if key=='whole-intent':
+        rows=plan_for('whole-soft')
+        early=(4150,9350,1495,331,5213,7458)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,release_guard='intent') for r in rows]
+    if key=='whole-soft':
+        rows=plan_for('whole-motion')
+        early=(9350,7272,3869,9874,5213,1393,4150,8365)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,wallctl='soft_load')for r in rows]
+    if key=='whole-motion':
+        rows=plan_for('whole-verified')
+        # Prioritize early moving holds for inspection. Do not change the
+        # policy, time allocation or evaluation set by starting position.
+        early=(5213,9874,1495,4314,7458,9350)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,wallctl='motion')for r in rows]
+    if key=='whole-verified':
+        # Earlier alerts and independent closure stalls first, then the rest
+        # of the original development list. Every row has the same policy.
+        rows=plan_for('whole-support')
+        early=(4314,7458,5213,9061,7745,591,2725,1393,9350)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,wallctl='verified',release_guard='unwind')for r in rows]
+    if key=='whole-support':
+        # Schedule previously difficult starts first for diagnostics. All 20
+        # starts get one identical participant profile, with no scene input.
+        rows=plan_for('whole-sensing')
+        early=(5213,9350,1393,591,4150,8365)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,wallctl='supported',release_guard='probe_clear') for r in rows]
     if key in ('whole-sensing','whole-stroke'):
         # Keep the order, scenes and action budget of the coordinated reference.
         # Every row has exactly the same runtime settings.
@@ -22,6 +63,44 @@ def plan_for(key):
         if key=='whole-stroke':return [dict(r,early_descent=True) for r in rows]
         return [dict(r,early_descent=True,wallctl='repress',surface_checks=True,
                      release_guard='clear',wrist_response=True)for r in rows]
+    if key=='unwind-pairs':
+        import random
+        order=random.Random(91462)
+        base=plan_for('whole-system')[0]
+        rows=[]
+        # Six separate stalls, one repeat of the common stall, one control.
+        for i,scene in enumerate((9061,7745,591,5213,2725,7458,9061,3010)):
+            first=order.getrandbits(1)
+            for arm in (first,1-first):
+                rows.append(dict(base,scene=scene,probe_pair=i,probe_arm=arm,
+                    development_group='relief_pilot',release_guard='unwind_only' if arm else 'both'))
+        return rows
+    if key=='fixture-pairs':
+        import random
+        order=random.Random(54684)
+        base=plan_for('whole-system')[0]
+        rows=[]
+        # Three repeats apiece of the two previously affected poses. Two
+        # separate regression checks. No independent significance claim.
+        for j,scene in enumerate((9350,1495,9350,1495,3010,9350,1495,9666)):
+            first=order.getrandbits(1)
+            for arm in (first,1-first):
+                rows.append(dict(base,scene=scene,probe_pair=j,probe_arm=arm,
+                    development_group='fixture_pilot',release_guard='probe' if arm else 'both'))
+        return rows
+    if key=='wrist-level':
+        # Same assigned profile and blind wrist sensor. Add vertical alignment
+        # between the completely unloaded withdrawal and a second approach.
+        import random
+        order=random.Random(118760)
+        base=plan_for('whole-system')[0]
+        cases=[]
+        for j,scene in enumerate((591,9350,3869,9874,7458,5213,2725,9666)):
+            first=order.getrandbits(1)
+            for arm in (first,1-first):
+                cases.append(dict(base,scene=scene,probe_pair=j,probe_arm=arm,
+                    development_group='shaft_pilot',wrist_response=bool(arm)))
+        return cases
     if key=='wrist-load':
         import random
         # Six low-response starts, one false alert in an earlier variant,
@@ -477,6 +556,30 @@ def final_training_parent(jobs,prior,root):
     assert available(others)>=1
     return ['--dependency=afterany:'+prior]
 
+def pilot_handoff(jobs,prior,root,key):
+    """Reuse a single GPU after ALL array elements finish, even across restarts."""
+    from shared_slots import throttle
+    from hybrid_budget import serial_parents
+    parent={'whole-motion':'recheck-pairs','unwind-pairs':'fixture-pairs','whole-soft':'wrist-level','whole-intent':'whole-sensing','whole-slide':'whole-support','whole-align':'whole-verified'}[key]
+    assert root==H/key and re.fullmatch('[0-9]+',prior)
+    assert (H/parent/'job.id').read_text().strip()==prior
+    for path in H.glob('*/predecessor.txt'):
+        assert path.read_text().strip().split('_')[0]!=prior or path.parent==root
+    group=[j for j in jobs if j[0].split('_')[0]==prior]
+    if not group:
+        assert available(jobs)>0
+        return []
+    assert all(j[0].startswith(prior+'_') and j[1]=='ecm-hyb-'+parent and
+               j[-1]==1 and j[2] in ('PENDING','RUNNING') for j in group)
+    assert sum(j[2]=='RUNNING'for j in group)<=1
+    if len(group)>1:
+        pend=next(j for j in group if j[2]=='PENDING')
+        assert throttle(prior,pend[0])==1
+    assert not any(v.split('_')[0]==prior for v in serial_parents().values())
+    assert available([j for j in jobs if j not in group])>=1
+    return ['--dependency=afterany:'+prior]
+
+
 def submit(name,key,cap,minutes=32,predecessor=None):
     assert __debug__ and re.fullmatch('[a-z0-9-]{2,39}',name) and 1<=cap<=10 and 3<=minutes<=660
     root=H/name
@@ -506,6 +609,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 from shared_slots import throttle
                 assert throttle(predecessor,prev[0][0])==3
                 dep=['--dependency=afterany:'+predecessor]
+        elif predecessor is not None and key in ('whole-motion','unwind-pairs','whole-soft','whole-intent','whole-slide','whole-align'):
+            assert cap==1
+            dep=pilot_handoff(jobs,predecessor,root,key)
         elif predecessor is not None and key in ('rl-wall-a','rl-wall-b'):
             assert cap==1
             dep=final_training_parent(jobs,predecessor,root)
@@ -522,10 +628,16 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 dep=['--dependency=afterany:'+predecessor]
             else:
                 assert not matches and available(jobs)>0
-        paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load')
-        if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load') else 24) and (not dep or cap==1)
-        total=len(plan)//2 if paired else len(plan)
-        worker='pilot/feedback_pair.sh' if paired else 'pilot/hybrid.sh'
+        paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
+        if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
+        parallel=key in ('whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align')
+        if parallel:
+            assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align'))
+            from feedback_pair_worker import cases
+            for i in range(10):assert cases(plan,i)==(2*i,2*i+1)
+        dual=paired or parallel
+        total=len(plan)//2 if dual else len(plan)
+        worker='pilot/feedback_pair.sh' if dual else 'pilot/hybrid.sh'
         slots=min(total,cap) if dep else min(total,cap,available(jobs))
         assert slots and all(a[1]!=label for a in jobs)
         atomic(root/'plan.json',json.dumps(plan,indent=2))
@@ -534,6 +646,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             'approach_confirm','guarded_pickup','carry_policy','packing_live','finish_policy','intent_recenter','intent_goal_live')]
         if any(r.get('angle') for r in plan):files+=['iteration/night_chain_angle_policy.py','iteration/phase_advance.py']
         if any(r.get('wipe') for r in plan):files+=['iteration/hybrid_wipe.py','iteration/hybrid_chain.py','iteration/night_chain.py','iteration/hybrid_retry.py','iteration/wipe_anchor.py','iteration/wipe_tilt.py','iteration/night_wipe_policy.py','iteration/night_wipe_faces.py','iteration/frontier_wipe.py','iteration/phase_sponge_hold.py','iteration/landing_policy.py','iteration/additional_lid.py','iteration/mv_pick.py','iteration/rim_follow.py','iteration/sponge_follow.py']
+        if any(r.get('release_guard')=='intent' for r in plan):files+=['iteration/feedback_release_intent.py']
         if any(r.get('sponge') for r in plan):files+=['iteration/hybrid_sponge.py','iteration/g1_world_codec.py','iteration/g1d6_codec.py','iteration/kinematics.json','out/recheck/hybrid-sponge/fit.json','out/recheck/intent-wipe/fit.json']
         files+=['iteration/hybrid_budget.py','iteration/kinematics.json','iteration/heading_trace.py',
                 'iteration/geometry.py','iteration/settled_lid.py','iteration/landing_model.py',
@@ -565,8 +678,8 @@ def submit(name,key,cap,minutes=32,predecessor=None):
              'out/recheck/night-lid-data/models/appearance.pt','out/recheck/night-lid-data/models/temporal.pt']
         if any(r.get('under') for r in plan):files+=['iteration/hybrid_under.py','iteration/hybrid_open.py','out/recheck/claude-evidence/under-fit.json',
              'iteration/g1_world_codec.py','iteration/g1d6_codec.py']
-        if any(r.get('wallctl') in ('pad','combine','margin','pivot','center','balance','coordinated','travel','repress','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_settle.py']
-        if any(r.get('wallctl') in ('floor','combine','margin','pivot','center','balance','coordinated','travel','repress','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_floor_support.py']
+        if any(r.get('wallctl') in ('pad','combine','margin','pivot','center','balance','coordinated','travel','repress','supported','verified','motion','soft_load','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_settle.py']
+        if any(r.get('wallctl') in ('floor','combine','margin','pivot','center','balance','coordinated','travel','repress','supported','verified','motion','soft_load','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_floor_support.py']
         if any(r.get('transport_forecast') for r in plan):
             files+=['iteration/feedback_transport_hook.py']
         if any(r.get('reach_forecast') or r.get('transport_forecast') for r in plan):
@@ -600,16 +713,16 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                     'out/finish/rim-fit.npz','iteration/finish_pack.py']
             files+=['out/recheck/dock/seating/'+k+'-'+str(s)+'.pt'
                 for k in ('head','hand','fusion') for s in (7,23,47)]
-        if any(r.get('wallctl') in ('support','dwell','both','relief','bridge','egress','withdraw','floor','reserve','pad','sense','combine','margin','pivot','center','balance','coordinated','travel','repress','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_contact_control.py']
-        if any(r.get('wallctl') in ('support','both','bridge','coordinated','travel','repress','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_retained.py','out/recheck/field/retained-wrist-v1.json']
-        if any(r.get('wallctl') in ('egress','withdraw','floor','reserve','pad','sense','combine','margin','pivot','center','balance','coordinated','travel','repress','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_exit.py']
-        if key=='recheck-pairs':
+        if any(r.get('wallctl') in ('support','dwell','both','relief','bridge','egress','withdraw','floor','reserve','pad','sense','combine','margin','pivot','center','balance','coordinated','travel','repress','supported','verified','motion','soft_load','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_contact_control.py']
+        if any(r.get('wallctl') in ('support','both','bridge','coordinated','travel','repress','supported','verified','motion','soft_load','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_retained.py','out/recheck/field/retained-wrist-v1.json']
+        if any(r.get('wallctl') in ('egress','withdraw','floor','reserve','pad','sense','combine','margin','pivot','center','balance','coordinated','travel','repress','supported','verified','motion','soft_load','travel_retry','pressure_window','responsive') for r in plan):files+=['iteration/feedback_exit.py']
+        if key in ('fixture-pairs','unwind-pairs','recheck-pairs'):
             files+=['iteration/feedback_pair_worker.py']
         if key=='finger-sense':
             files+=['iteration/feedback_pair_worker.py','iteration/feedback_fingers.py']
         if any(r.get('wrist_response') for r in plan):
             files+=['iteration/feedback_wrist_response.py','iteration/feedback_fingers.py']
-        if key=='wrist-load':
+        if parallel or key in ('wrist-load','wrist-level'):
             files+=['iteration/feedback_pair_worker.py']
         if key=='demo-down' or any(r.get('wrist_response') or r.get('early_descent') for r in plan):
             if key=='demo-down':files+=['iteration/feedback_pair_worker.py']
@@ -622,9 +735,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
         if any('learn_draw'in r for r in plan):
             assert all('learn_draw'in r and r['interface']=='participant' for r in plan)
             files+=['iteration/feedback_pair_worker.py','iteration/feedback_contact_learn.py','iteration/feedback_lateral_choice.py','out/recheck/contact-learning/registered.json']
-        if any(r.get('wallctl') in ('pressure_window','responsive')for r in plan):
+        if any(r.get('wallctl') in ('pressure_window','responsive','supported','verified','motion','soft_load')for r in plan):
             files+=['iteration/feedback_pressure_window.py']
-        if any(r.get('wallctl') in ('repress','travel_retry','responsive')for r in plan):
+        if any(r.get('wallctl') in ('repress','supported','verified','motion','soft_load','travel_retry','responsive')for r in plan):
             files+=['iteration/feedback_press_retry.py','iteration/feedback_slide.py']
         if any(r.get('wallctl') for r in plan):files+=['iteration/feedback_wipe.py']
         if any(r.get('field') is not None for r in plan):
@@ -638,11 +751,11 @@ def submit(name,key,cap,minutes=32,predecessor=None):
         if any(r.get('object_frame') for r in plan):
             files+=['iteration/feedback_part.py','out/recheck/hybrid-sponge/drop/proposal.json',
                     'iteration/rim_policy.py','iteration/rim_track.py','iteration/rim_anchor.py','iteration/pack_gate.py']
-        if any(r.get('wallctl') in ('tilt','deep','light','swing','flex','retain','steady','combined','corridor','edge','incline','support','dwell','both','relief','bridge','egress','withdraw','floor','reserve','pad','sense','combine','margin','pivot','center','balance','coordinated','travel','repress','travel_retry','pressure_window','responsive') for r in plan):
+        if any(r.get('wallctl') in ('tilt','deep','light','swing','flex','retain','steady','combined','corridor','edge','incline','support','dwell','both','relief','bridge','egress','withdraw','floor','reserve','pad','sense','combine','margin','pivot','center','balance','coordinated','travel','repress','supported','verified','motion','soft_load','travel_retry','pressure_window','responsive') for r in plan):
             files+=['iteration/feedback_tilt.py','out/recheck/field/pad-pose-v1.json']
         if any(r.get('wallctl') in ('swing','flex','combined') for r in plan):
             files+=['iteration/feedback_turn.py','iteration/night_wipe_shift.py','out/recheck/field/entry-pose-v1.json']
-        if any(r.get('wallctl') in ('corridor','edge','incline','support','dwell','both','relief','bridge','egress','withdraw','floor','reserve','pad','sense','combine','margin','pivot','center','balance','coordinated','travel','repress','travel_retry','pressure_window','responsive') for r in plan):files+=['out/recheck/field/transfer-clearance-v1.json']
+        if any(r.get('wallctl') in ('corridor','edge','incline','support','dwell','both','relief','bridge','egress','withdraw','floor','reserve','pad','sense','combine','margin','pivot','center','balance','coordinated','travel','repress','supported','verified','motion','soft_load','travel_retry','pressure_window','responsive') for r in plan):files+=['out/recheck/field/transfer-clearance-v1.json']
         if any(r.get('map_tray')for r in plan):files+=['iteration/feedback_occlusion.py']
         files+=['iteration/htx_jobs.py']
         if any(r.get('interface')=='participant' for r in plan):
@@ -670,7 +783,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
         sha=digest(root/'sources.json')
         if not dep:assert available(queue())>=slots
         if dep:atomic(root/'predecessor.txt',predecessor)
-        job=shell('sbatch','--parsable',*dep,'-p','raus','-c','18' if paired else '9','--mem=168G' if paired else '--mem=88G','--gres=gpu:1','--no-requeue',
+        job=shell('sbatch','--parsable',*dep,'-p','raus','-c','18' if dual else '9','--mem=168G' if dual else '--mem=88G','--gres=gpu:1','--no-requeue',
             '--time='+str(minutes),'--deadline='+datetime.datetime.fromtimestamp(LIMIT).strftime('%Y-%m-%dT%H:%M:%S'),
             f'--array=0-{total-1}%{slots}','-J','htx','-o',str(root/'logs/%A-%a.log'),
             worker,name,sha).split(';')[0].strip()
@@ -680,6 +793,15 @@ def submit(name,key,cap,minutes=32,predecessor=None):
         print(stamp(),job,name,slots,flush=True)
         with Path('log.md').open('a') as log:
             fcntl.flock(log,fcntl.LOCK_EX)
+            if key=='unwind-pairs':
+                log.write(f'\n### {stamp()} · Relieve a sideways pull during supported release\n\nJob {job} compares eight paired starts using coordinated r07 and the same policy with one feedback change. A supported downward release with both downward lag and horizontal tip lead over 60 mm can take up to three 5 mm steps toward the measured wrist. Each step must reduce both wrist and tip offset. No earlier intervention or relaxed support, release, tracking or inspection criteria. Count activations and all paired outcomes. Up to {slots} pairs simultaneously.\n')
+                return
+            if key=='fixture-pairs':
+                log.write(f'\n### {stamp()} · Contact after nominal height\n\nJob {job} starts eight local matched trials. Three repeats at each of two prior installation stalls and two known successes. Compare the same participant with or without a small axial approach. At the nominal height require twelve slow observations and three new estimates of in-hand position. Limit the axial command increment to 1.5 mm. Keep support, release and seating checks unchanged. Count any actual intervention and compare after the trigger. Up to {slots} pairs at once.\n')
+                return
+            if key=='wrist-level':
+                log.write(f'\n### {stamp()} · Align the wrist before another final-wall attempt\n\nJob {job} on eight paired development starts. Same coordinated version in both arms. The treatment detects weak wrist response and can request a second approach only after a normal withdrawal, a retained grip and a short alignment under the original limits. Recheck grip, height, direction and motion before another approach. No extra contact time or larger pressure request. Verify actual retry, score after the retry and final outcome separately. At most {slots} pairs at once.\n')
+                return
             if key=='wrist-load':
                 log.write(f'\n### {stamp()} · Can wrist deflection identify a missed press in time to recover?\n\nJob {job} compares a coordinated participant to the same participant with a final-wall wrist check on eight selected starts. Leave the first pass unchanged. Compare shaft pitch before, during and after a normal press. On weak response or insufficient measured depth, request one lower retry with a demonstration-derived downward stroke only after full withdrawal and six clear grip samples. No repeated attempts or changed pressure limits. Count new wall credit after reentry separately from incidental differences and compare full task scores. Up to {slots} pairs.\n')
                 return
@@ -698,6 +820,27 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-align':
+                log.write(f'\n### {stamp()} · Let weak final-wall contacts settle after withdrawal\n\nJob {job}. Compare to r14. Verify the same clearance and grip before starting another approach. If the rearward tracking correction is cancelled by the old position target, shorten the forward lead up to 0.75 mm per update and 2.5 mm total. Keep timing and all stability bounds. Also check a short reach with small wrist bend and no detected linkage load. Count actual interventions, acknowledged wall contacts and carry-through on all starts. Up to {slots} GPUs.\n')
+                return
+            if key=='whole-slide':
+                log.write(f'\n### {stamp()} · Persistent slide on the first wall\n\nJob {job}. Same participant as r13 plus one optional observation window before leaving the first wall. A high-heading arm posture adjacent to the previous range now requires a sustained shift by 28 ticks and through 40 ticks. Every existing grip, unloaded pose, movement and pressure limit still applies. Count changed pitch requests and any new missed wipes. One fixed profile on every development start. Up to {slots} GPUs, two independent sessions per GPU.\n')
+                return
+            if key=='whole-intent':
+                log.write(f'\n### {stamp()} · Check a learned release cue on settled placements\n\nJob {job}. Pair by start with r12 and r07. One identical profile for 20 starts, two independent sessions per GPU, up to {slots} GPU. On a centred, settling load, two successive release windows similar to those in expert demonstrations can open the hand. Keep the normal support path, actual opening and visual seat checks. Record triggers separately. Stop counting this as useful if it increases rejected or lost replacements.\n')
+                return
+            if key=='whole-soft':
+                log.write(f'\n### {stamp()} · Check delayed landing and reduce pressure when wrist support changes\n\nJob {job}. Same profile on all 20 development starts. A light late impact may keep the floor command unchanged for 16 more ticks. A rapid vertical change near the last wall with a measurable jaw change but minimal pitch response may trim the forward command once. Never increase lead or lower the floor target. Compare with both 101674 and 102749. Track actual interventions apart from overall scores. Up to {slots} GPUs, two independent simulations per GPU.\n')
+                return
+            if key=='whole-motion':
+                log.write(f'\n### {stamp()} · Continue a moving, unopposed final-wall approach\n\nJob {job} on all 20 development starts with the same participant. Preserve the wrist and linkage checks. If 11 public observations show continuing forward travel without finger deflection, reject the tentative hold. Keep the original time, descent and pressure bounds. Stop correcting when load appears. Check actual activations, wall credit, replacement and closure against 101674 and 102702. Up to {slots} GPUs, two independent episodes per GPU.\n')
+                return
+            if key=='whole-verified':
+                log.write(f'\n### {stamp()} · Corroborate pad load and reduce stored wrist offset\n\nJob {job} repeats all 20 development starts from initial reset. The candidate adds joint corroboration before an optional last-wall retry and horizontal relief after support. The ten array members each run two isolated sessions. Same policy for all 20. Compare to 101674 and 102642 by matching each initial position. Track actual changes and every failure. No score, seed, arm number or previous trajectory in the participant. Up to {slots} GPUs.\n')
+                return
+            if key=='whole-support':
+                log.write(f'\n### {stamp()} · Load-aware retries and placement test\n\nJob {job} runs all 20 prior development starts, with a single fixed profile. Keep the early downward motion. Require a weak measured wrist response for re-entry and align while clear. Release a sustained far-wall load before pressure trips. If the first near-wall contact slipped, preserve the angle after load on a second press and ignore slides that start too late. Check nominal fixture height and withdrawal on replacement. Measure actual activations. Compare to 101674 by start, including every stop. Two isolated simulator and participant processes per GPU. Up to {slots} GPUs.\n')
                 return
             if key in ('whole-sensing','whole-stroke'):
                 msg=('Early expert descent only' if key=='whole-stroke' else

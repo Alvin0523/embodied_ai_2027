@@ -31,6 +31,13 @@ def folded_at_dwell(q,yaw):
                 abs(d)<.50 and .54<yaw<.61)
 
 
+def further_fold(q,yaw):
+    """Observe an adjacent dwell posture without arming a retry yet."""
+    a,b,c,d=q[[54,60,62,64]]
+    return bool(-2.90<a<-2.55 and 2.10<b<2.88 and -.70<=c<-.54 and
+                abs(d)<.50 and .54<yaw<.61)
+
+
 def persistent_at_40(samples,free_jaw):
     # Separate late observation for the folded high-heading branch only.
     if len(samples)!=11:return False
@@ -55,6 +62,10 @@ def pitch_start(q,released,forward,actual,requested):
 class Again:
     def __init__(self,*,pitch_retry=False):
         self.pitch_enabled=pitch_retry
+        self.protect_retry=False
+        self.review_slide=False
+        self.observe_extra=False
+        self.confirmed_slide=False
         self.folded=self.late=self.pitch=False
         self.log=[]
         self.samples=[]
@@ -98,19 +109,31 @@ class Again:
                 self.first=point.copy()
                 self.reference=float(p.depart[2])
                 if self.pitch_enabled:
-                    self.folded=folded_at_dwell(obs['joint_pos'],
-                        heading(R.from_quat(obs['eef_quat'][1]).as_matrix()))
-            if age<=28 or (self.folded and age<=40):
+                    yaw=heading(R.from_quat(obs['eef_quat'][1]).as_matrix())
+                    self.folded=folded_at_dwell(obs['joint_pos'],yaw)
+                    self.observe_extra=bool(self.review_slide and self.protect_retry
+                                            and further_fold(obs['joint_pos'],yaw))
+            if age<=28 or ((self.folded or self.observe_extra) and age<=40):
                 self.samples.append(observation(sample,point))
             if age==28 and self.first is not None:
                 self.flag=lateral_slip(self.samples,p.side_load)
                 self.log.append(dict(tick=t,action='observe',slide=self.flag,
                     lateral=float(point[1]-self.first[1]),free_jaw=float(p.side_load)))
+            if age==40 and self.observe_extra and self.first is not None:
+                # The extra posture always requires the complete late evidence,
+                # even when the original 28-tick rule saw an early slide.
+                self.confirmed_slide=bool(persistent_at_40(self.samples,p.side_load)
+                    and self.samples[7][2]-self.samples[0][2]<-.002)
+                self.log.append(dict(tick=t,action='slide_review',slide=self.confirmed_slide))
             if age==40 and self.folded and not self.flag:
                 self.late=persistent_at_40(self.samples,p.side_load)
+                if self.late and self.protect_retry:
+                    # Ignore a slide that began only very late in an otherwise
+                    # stationary dwell. Preserve the original loaded interval.
+                    self.late=bool(self.samples[7][2]-self.samples[0][2]<-.002)
                 self.log.append(dict(tick=t,action='late_observe',slide=self.late))
             return row
-        if not (self.flag or self.late) or self.first is None:return row
+        if not (self.flag or self.late or self.confirmed_slide) or self.first is None:return row
         # The previous command must be a held, stationary-base pose. Do not
         # override another withdrawal correction or a grip or pose veto.
         q=obs['joint_pos']
@@ -139,7 +162,7 @@ class Again:
         if self.started is None:
             # The original roll needs its original flag. The two starts are disjoint.
             roll=self.flag and can_start(q,x,left,actual,request)
-            self.pitch=bool(not roll and self.folded and lag<.020 and angle<.118
+            self.pitch=bool(not roll and (self.folded or self.confirmed_slide) and lag<.020 and angle<.118
                             and pitch_start(q,x,left,actual,request))
             if not (self.pitch or roll):return row
             self.started=t
@@ -184,6 +207,7 @@ class Again:
             w.departure.history.clear()
             w._stage('unloaded_turn_complete')
             self.rearmed=True
+            if self.protect_retry and w.near is not None:w.near.hold_on_load=True
             self.finish(t,'rearm')
         return out
 

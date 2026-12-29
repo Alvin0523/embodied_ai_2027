@@ -23,6 +23,68 @@ def supported(profile,tip,prior,d,peak,lag,g):
             and peak-tip[2]>=profile['min_fall'] and profile['min_above']<=-d[2]<=profile['max_above']+profile['lower_step']
             and np.linalg.norm(tip-prior)<=profile['max_step'] and lag>=2*profile['lower_step'])
 
+def stable_fixture(rows,above,fall,p):
+    """Only consider a descent stalled at the estimated height, centred and loaded."""
+    if len(rows)<12 or not (fall>=p['min_fall'] and abs(above-p['above'])<.002):
+        return False
+    r=rows[-12:]
+    if any(x['phase']!='lower' for x in r):return False
+    v=np.array([[x['tick'],*x['tip'],x['grip'],x['lag'],x['xy'],x['error']]for x in r])
+    if v.shape!=(12,8) or not np.isfinite(v).all():return False
+    t,x,y,z,g,lag,xy,err=v.T
+    return bool(np.all(np.diff(t)==4) and max(xy)<.012 and max(err)<.042 and
+                np.linalg.norm(np.ptp(v[:,1:4],axis=0))<.0016 and
+                min(g)>1.3 and max(g)<1.64 and np.ptp(g)<.006 and
+                min(lag)>-.021 and max(lag)<.028 and np.ptp(lag)<.004)
+
+class ContactProbe:
+    """One low-rate axial approach on a stationary, centred, still-loaded hand.
+
+    This only modifies the desired height. No release, support or seating
+    decision can be made by the probe.
+    """
+    def __init__(self):
+        self.start=None
+        self.initial=None
+        self.used=0.
+        self.grasp=None
+        self.finished=False
+
+    def step(self,history,measurements,p,above,fall,tip):
+        if self.finished:return
+        cur=history[-1]
+        t,lag,g=cur['tick'],cur['lag'],cur['grip']
+        # Require three current estimates of the in-hand object's centre.
+        recent=measurements[-3:]
+        if len(recent)!=3 or not all(x['phase']=='lower' and x['tick']==t-8+i*4
+                                      for i,x in enumerate(recent)):
+            if self.start is not None:self.finished=True
+            return
+        residual=np.array([np.subtract(x['estimated'][:2],x['target'][:2]) for x in recent])
+        vals=np.r_[above,fall,lag,g,cur['xy'],cur['error'],tip,residual.ravel()]
+        if (not np.isfinite(vals).all() or np.linalg.norm(residual,axis=1).max()>.012
+            or not (cur['xy']<.012 and .003<above<.022 and 1.3<g<1.64 and
+                    -.021<lag<.038 and cur['error']<.057)):
+            if self.start is not None:self.finished=True
+            return
+        if self.start is None:
+            if not stable_fixture(history,above,fall,p):return
+            self.start=t
+            self.initial=np.array(tip,copy=True)
+            self.grasp=g
+        if (not 0<=t-self.start<=192 or self.used>=.056 or abs(g-self.grasp)>.012 or
+            np.linalg.norm(tip-self.initial)>.009):
+            self.finished=True
+            return
+        step=p['lower_step']
+        dz=min(.0015,.1*step,.056-self.used,2*step+.001-lag)
+        if dz<=1e-7:
+            self.finished=True
+            return
+        self.used+=float(dz)
+        return float(dz)
+
+
 def edge_support(records,above):
     """Gate lateral anti-windup on a loaded, slow descent just off centre."""
     if len(records)<3 or not .027<above<.064:return False
@@ -136,8 +198,31 @@ class ReleaseCheck:
         self.open_seen=False
         self.pause_until=None
         self.used=0.
+        self.unwind_last=None
+        self.unwind_total=0.
+    def unwind(self,t,contact,dz,lag,wrist,tip):
+        """Damp a large sideways request while releasing a supported downstroke.
+
+        Input vectors are previous request minus measured position in the
+        robot frame. No new target or inferred contact is introduced. Only
+        shorten both leads, never continuing after a gap or change of sign.
+        """
+        if self.mode not in ('unwind_only','unwind','intent') or self.started is None:return
+        age=t-self.started
+        if age not in (0,4,8) or (age and self.unwind_last!=t-4):return
+        if not np.isfinite(np.r_[wrist,tip,dz,lag]).all() or dz<=0. or lag<=.040:return
+        norm=float(np.linalg.norm(wrist))
+        distance=float(np.linalg.norm(tip))
+        if not age and (not contact or lag<=.060 or distance<=.060):return
+        if norm<=.012:return
+        u=wrist/norm
+        size=min(.005,.015-self.unwind_total,norm-.012,float(tip@u))
+        if size<1.e-5:return
+        correction=-size*u
+        if np.linalg.norm(wrist+correction)>=norm or np.linalg.norm(tip+correction)>=distance:return
+        return correction
     def relieve(self,t,contact,lag,step):
-        if self.mode not in ('pressure','both','early','clear'):return None
+        if self.mode not in ('pressure','both','early','clear','probe','probe_clear','unwind_only','unwind','intent'):return None
         if self.started is None:
             if not contact or lag<=.040:return None
             self.started=t
@@ -161,7 +246,7 @@ class ReleaseCheck:
         self.used+=float(np.linalg.norm(move))
         return move
     def pause(self,elapsed,g):
-        if self.mode not in ('rebound','both','early','clear') or not 0<=elapsed<=112:return False
+        if self.mode not in ('rebound','both','early','clear','probe','probe_clear','unwind_only','unwind','intent') or not 0<=elapsed<=112:return False
         mag=abs(float(g))
         if mag<.001:self.open_seen=True
         if self.open_seen and mag>.002:
@@ -199,10 +284,12 @@ class Install:
         self.relax=[]
         self.release_check=ReleaseCheck()
         self.withdrawal=Withdrawal()
+        self.contact_probe=ContactProbe()
         if mode in ('unload','coupled','momentum','flexible','reactive'):
             fit=json.loads(Path('out/recheck/field/hinge-v1.json').read_text())
             assert fit['split']=='train' and fit['release']['n']==683
             self.relief=fit['release']
+            self.mount_height=float(fit['mount_height'])
             mode='consensus'
         self.corroborate=mode in ('consensus','flat')
         if self.corroborate:mode='balance' if mode=='consensus' else 'level'
@@ -270,7 +357,7 @@ class Install:
                     out[7:9]=np.clip(out[7:9]+np.clip(.15*offset[:2],-.5*speed,.5*speed),
                                         self.released_xy-.025,self.released_xy+.025)
                 else:self.log[-1]['finger_reload']=True
-                if self.release_check.mode=='clear':
+                if self.release_check.mode in ('clear','probe_clear','unwind','intent'):
                     prior=self.cmd[-1][-1,7:10]
                     change=self.withdrawal.update(self.t-self.release,offset,g,lag,err,
                             self.released_xy,prior,out[7:10],self.route.clear,pause)
@@ -323,6 +410,9 @@ class Install:
                 if abs(lag-dz)>.10:return self._stop('release tracking limit')
                 old=out[7:10].copy()
                 out[9]+=dz
+                motion=self.release_check.unwind(self.t,contact,dz,lag,old[:2]-local[:2],
+                                                 cmdtip[:2]-now[:2])
+                if motion is not None:out[7:9]+=motion
                 adjust=self.release_check.recover_xy(d,lag,p['lower_step'])
                 if np.any(adjust):
                     out[7:9]+=adjust
@@ -332,12 +422,29 @@ class Install:
                     if not tracking(out,local,q,now,old):
                         return self._stop('unsupported release correction')
                 if np.linalg.norm(local-out[7:10])>.125:return self._stop('release command limit')
+                if motion is not None:
+                    delta=out[7:9]-old[:2]
+                    length=float(np.linalg.norm(delta))
+                    if length>1.e-6 and out[9]>old[2]:
+                        self.release_check.unwind_total+=length
+                        self.release_check.unwind_last=self.t
+                        self.log[-1].update(unwind_m=length,wrist_lead=float(np.linalg.norm(old[:2]-local[:2])),
+                                        tip_lead=float(np.linalg.norm(cmdtip[:2]-now[:2])),
+                                        unwind_total=self.release_check.unwind_total)
                 self.log[-1]['relieve']=dz
                 return out
-        if contact:
-            self.support+=1
+        learned=False
+        if (lower and not contact and self.release_check.mode=='intent'
+                and self.placement is not None and self.placement.adjusted
+                and self.relief and self.contact_probe.start is None
+                and self.release_check.started is None and self.peak-tip[2]>=p['min_fall']):
+            from feedback_release_intent import confirm
+            learned=confirm(self.log,self.placement.samples,self.placement.mount,self.mount_height)
+            if learned:self.log[-1]['intent_release']=True
+        if contact or learned:
+            self.support=self.support+1 if contact else 0
             self.prev=tip.copy()
-            if self.support>=2:
+            if self.support>=2 or learned:
                 self.release=self.t
                 self.released_tip=tip.copy()
                 if self.corroborate and self.verifier is not None and self.placement is not None:
@@ -354,6 +461,20 @@ class Install:
             return out
         self.support=0
         self.prev=tip.copy()
+        if (lower and self.release_check.mode in ('probe','probe_clear','unwind','intent') and self.placement is not None
+                and self.release_check.started is None):
+            amount=self.contact_probe.step(self.log,self.placement.samples,p,
+                                           -d[2],self.peak-tip[2],tip)
+            if amount is not None:
+                from feedback_insertion import tracking
+                # Keep base, orientation, XY and grip at the last safe request.
+                old=out[7:10].copy()
+                out[9]-=amount
+                if not tracking(out,local,q,now,old):
+                    return self._stop('fixture probe tracking limit')
+                self.log[-1]['fixture_probe']=float(old[2]-out[9])
+                self.log[-1]['fixture_probe_requested']=amount
+                return out
         out[10:14]=turn(out[10:14],self.axis if lower else self.above,self.spin)
         if self.stage=='carry' and rise>=p['min_rise']:
             u,v=np.clip(self.drive*d[:2],-self.cap,self.cap)

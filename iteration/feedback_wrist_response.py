@@ -30,16 +30,173 @@ def response(samples,c,r):
     span=float(np.ptp(angle[(t>=c-24)&(t<=r+24)]))
     reach=float(depth[(t>=c)&(t<=r)].max())
     return dict(span=span,bend=bend,reach=reach,early=early,late=late,
-                weak=bool(span<.003 or bend<.0015 or reach<.250))
+                weak=bool(span<.003 or bend<.0015 or reach<.250),
+                weak_bend=bool(span<.003 or bend<.0015))
+
+
+def loaded_fingers(samples,c,r):
+    """Test only whether an optional second press should be suppressed.
+
+    The two joint differences are small in simulation. Use the same hand's
+    unloaded baseline, independent of rotation drift. No missing frame may
+    count as a stationary hold. This does not grant a grasp or a release.
+    """
+    if c is None or r is None or not 32<=r-c<=96:return None
+    a=np.asarray(samples,dtype=np.float64)
+    if a.ndim!=2 or a.shape[1]!=5:return None
+    end=min(r,c+48)
+    a=a[(a[:,0]>=c-48)&(a[:,0]<=end)]
+    if (len(a)!=(end-c+48)//4+1 or not np.isfinite(a).all()
+            or not np.all(a[:,0]==np.arange(c-48,end+1,4))
+            or not np.all(a[:,4]==1)):return None
+    ref=np.median(a[:5,1:3],axis=0)
+    post=a[12:]
+    on=np.all(np.abs(post[:,1:3]-ref)>=[.000020,.000005],axis=1)
+    for k in range(8,len(post)+1):
+        run=post[k-8:k]
+        if on[k-8:k].sum()>=7 and np.ptp(run[:,3])<=.002:
+            return int(run[-1,0])
+    return None
+
+
+def shallow_bend(d):
+    """Small movement of the wrist despite a short commanded approach."""
+    return bool(d and d.get('span',1.)<.004 and d.get('reach',1.)<.256
+                and d.get('bend',1.)<.0028 and d.get('reach',0.)>.220)
+
+
+def align_unload(f,elapsed,body_step,xy_lead,remaining):
+    """Shorten the forward lead only after the original unload and descent.
+
+    A position correction can exactly cancel the tracking correction, pinning
+    the normal lead just above the approach limit. Do not relax that limit.
+    """
+    d=(f.get('prior_press') or {}).get('deflection') or {}
+    very_weak=d.get('span',1.)<.001 and d.get('bend',1.)<.0008
+    if (not 56<=elapsed<=100 or not (very_weak or shallow_bend(d)) or
+            f.get('link_support') is not None or not 0<=body_step<.002 or
+            not (0.<remaining<=.0025) or not np.isfinite(xy_lead)):
+        return 0.
+    samples=f.get('settling',[])[-3:]
+    if len(samples)!=3:return 0.
+    t=samples[-1]['t']
+    if not all(a['t']==t-8+4*i and .003<a['normal']<.005 and
+               abs(a['motion'])<.00035 and abs(a['dz'])<.004
+               for i,a in enumerate(samples)):return 0.
+    # Do not pull the hand more than 0.75 mm in one update or add any
+    # forward command. The original vertical, lateral and rate limits apply.
+    normal=samples[-1]['normal']
+    return float(max(0.,min(.00075,remaining,xy_lead+.00075,
+                             normal+xy_lead-.0024)))
 
 
 class WristCheck(Retest):
+    def start(self,t,p):
+        # Keep the first pass on its original code path. Only after Retest
+        # has confirmed a normal, unloaded retreat may we align a second pass.
+        super().start(t,p)
+        if self.phase!='approach' or not self.faces[-1].get('prior_press'):return
+        f=self.faces[-1]
+        self.retry_begin=t
+        self.retry_original_height=self.height+.008
+        self.retry_position=np.asarray(p[:2]).copy()
+        self.retry_previous=p[:2].copy()
+        self.retry_last_tick=t
+        self.phase='align'
+        self.retry_align=True
+        self.entry=self.retry_position.copy()
+        self.stage=t
+        self.good=0
+        f.update(approach=None,retry_align=t,settling=[])
+        self.far_samples.clear()
+
+    def turn(self,a,sample):
+        # Keep commanded orientation unchanged during this short, unloaded
+        # vertical adjustment. The initial alignment still uses ordinary IK.
+        if getattr(self,'retry_align',False):return a
+        return super().turn(a,sample)
+
+    def align(self,t,p,local,target):
+        if not getattr(self,'retry_align',False):return super().align(t,p,local,target)
+        from feedback_fingers import held
+        f=self.faces[-1]
+        sample=self.gate.samples[-1]
+        gap=self.retry_position-p[:2]
+        depth=float((p[:2]-self.origin[:2])@self.normal)
+        lag=self.frame@(target-local)
+        normal=float(lag[:2]@self.normal)
+        motion=float((p[:2]-self.retry_previous)@self.normal)
+        dz=float(self.height-p[2])
+        valid=bool(held(self.gate) and sample['tick']==self._finger_tick
+            and abs(sample['angle']-self.side_load)<.008
+            and .142<depth<.205 and p[2]-self.floor>.10
+            and np.linalg.norm(gap)<.014 and abs((p[:2]-self.center)@self.tangent)<.023
+            and np.linalg.norm(lag[:2])<.012 and abs(normal)<.009
+            and np.isfinite(np.r_[lag,dz,target,local,p,self.side_load,motion]).all())
+        if not valid:
+            self.stop(t,'retry clearance or load changed')
+            return target
+        stable=bool(t==self.retry_last_tick+4 and abs(dz)<.008 and abs(normal)<=.003
+                    and -.00025<=motion<=.00065 and self.body_step<.002)
+        self.retry_previous=p[:2].copy()
+        self.retry_last_tick=t
+        self.good=self.good+1 if stable else 0
+        f['settling'].append(dict(t=t,dz=dz,motion=motion,normal=normal,ready=self.good))
+        if self.good>=2:
+            self.phase='approach'
+            self.retry_align=False
+            self.still=self.good=0
+            self.side_load=sample['angle']
+            f['approach']=t
+            # Keep the original re-entry timer running through alignment.
+            return target
+        if t-self.retry_begin>=120:
+            # No confirmed second approach. If still clear and settled after
+            # the first press, take its normal exit, else retain the stop.
+            prior=f['prior_press']
+            if ((self.back-p[:2])@self.normal>.070 and np.linalg.norm(lag[:2])<.006
+                  and abs(dz)<.020 and self.body_step<.002 and abs(motion)<.00065):
+                f.update(prior)
+                f['retry_abandoned']=t
+                self.height=self.retry_original_height
+                self.retry_align=False
+                self.start(t,p)
+            else:self.stop(t,'retry alignment timeout')
+            return target
+        # Use the same vertical correction rate as normal alignment. Keep
+        # the base still and track the location of the cleared wrist.
+        xy=.18*gap
+        if abs(normal)>.003:
+            xy-=self.normal*np.clip(normal,-.001,.001)
+        if getattr(self,'settle_retry',False):
+            used=f.get('lead_reduction',0.)
+            adjust=align_unload(f,t-self.retry_begin,self.body_step,float(xy@self.normal),.0025-used)
+            if adjust>1.e-8:
+                xy-=self.normal*adjust
+                f['lead_reduction']=used+adjust
+                f['settling'][-1]['unload_request']=adjust
+        dz_step=np.clip(.16*dz,-.003,.003)
+        if abs(lag[2])>=.040 and lag[2]*dz_step>0:dz_step=0.
+        delta=self.frame.T@np.r_[xy,dz_step]
+        return target+np.clip(delta,-self.rate,self.rate)
+
     def needs_retest(self,f):
-        return (f.get('deflection')or {}).get('weak',False)
+        # A well-loaded sponge can stop short when the base is closer to
+        # the wall. Reaching a global depth alone does not identify force.
+        if getattr(self,'link_check',False) and f.get('link_support') is not None:return False
+        if getattr(self,'settle_retry',False) and shallow_bend(f.get('deflection')):
+            return True
+        key='weak_bend' if getattr(self,'load_only',False) else 'weak'
+        return (f.get('deflection')or {}).get(key,False)
 
     def prepare(self,obs,prev):
         self.shaft=None
+        self.linkage=None
         if self.faces and self.faces[-1]['face']=='y_pos':
+            if getattr(self,'link_check',False):
+                joints=np.asarray(obs['joint_pos'],dtype=np.float64)
+                if joints.shape==(77,):
+                    self.linkage=(joints[69]-joints[76],joints[71]+joints[75])
             q=obs['eef_quat'][1]
             if np.isfinite(q).all() and .995<np.linalg.norm(q)<1.005:
                 axis=Rotation.from_quat(q).as_matrix()[:,0]
@@ -58,11 +215,26 @@ class WristCheck(Retest):
                       and sample['state']=='held' and self.gate.retained() and not self.missing
                       and self.halt is None)
                 self.shaft_window.append((t,self.shaft,depth,int(safe)))
+                if getattr(self,'soft_contact',False):
+                    if not hasattr(self,'support_trace'):self.support_trace=deque(maxlen=16)
+                    self.support_trace.append((t,self.shaft,sample['angle']-self.side_load,int(safe)))
+                if getattr(self,'link_check',False):
+                    if not hasattr(self,'link_window'):self.link_window=deque(maxlen=64)
+                    pair=self.linkage if self.linkage is not None else (np.nan,np.nan)
+                    self.link_window.append((t,*pair,float(p[1]),int(safe)))
                 if (self.phase=='retreat' and f.get('reason')=='dwell' and
                     f.get('retreat')is not None and t==f['retreat']+44):
                     result=response(self.shaft_window,f.get('contact'),f['retreat'])
-                    if result is not None:f.update(deflection=result)
-        return super().advance(t,p,local,target,sample)
+                    if result is not None:
+                        f.update(deflection=result)
+                        if getattr(self,'link_check',False):
+                            f['link_support']=loaded_fingers(self.link_window,f.get('contact'),f['retreat'])
+                            f['avoided_retry']=bool(f['link_support'] is not None and result['weak_bend'])
+        row=super().advance(t,p,local,target,sample)
+        if getattr(self,'soft_contact',False):
+            from feedback_pressure_window import ease_once
+            return ease_once(self,t,p,local,target,row)
+        return row
 
 
 def bind(wipe):
@@ -70,7 +242,14 @@ def bind(wipe):
     assert wipe.sides is None and not getattr(wipe,'finger_bound',False)
     base=wipe.side_factory
     assert base.confirm_plateau
-    class Sensed(WristCheck,base):
-        pass
+    if getattr(base,'motion_check',False):
+        from feedback_fingers import FingerCheck
+        # WristCheck owns re-entry. FingerCheck may reject a moving hold,
+        # without supplying an independent trigger for a second pass.
+        class Sensed(WristCheck,FingerCheck,base):
+            pass
+    else:
+        class Sensed(WristCheck,base):
+            pass
     wipe.side_factory=Sensed
     wipe.shaft_bound=True

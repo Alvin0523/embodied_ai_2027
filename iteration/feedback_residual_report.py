@@ -10,6 +10,9 @@ from feedback_lateral_choice import select
 LOCKS={'rl-wall-a':'aba70f2e11765d81d299d6736b5ffb91c364e9cdb470171b1c7c5a6679c31330',
        'rl-wall-b':'ac1fb0f296be2d3751abf58672db25fbb8e3af96ebe22e3bbaed943191cf25f7'}
 TAGS={'rl-wall-eval':('Frozen RL policy','GalBot-rl-validation','contact_validation',12),
+      'unwind-pairs':('Horizontal load during supported release','GalBot-release-xy','relief_pilot',8),
+      'fixture-pairs':('Support check at nominal height','GalBot-fixture','fixture_pilot',8),
+      'wrist-level':('Re-entry after measured wrist alignment','GalBot-wrist-level','shaft_pilot',8),
       'wrist-load':('Wrist load and reentry on the final wall','GalBot-wrist-load','shaft_pilot',8),
       'recheck-pairs':('Recovery under measured slip or stalled withdrawal','GalBot-surface-recovery','recovery_pilot',8),
       'finger-sense':('Finger feedback on the last wall','GalBot-finger-feedback','finger_pilot',8),
@@ -46,6 +49,7 @@ def review(pairs):
     return dict(result=result,arrived=len(taken),common=len(common),wins=wins,losses=losses,targets=sorted(panel))
 
 def training():
+    from feedback_contact_restart import collect,folder_for
     assert digest(R/'registered.json')==CODE
     spec=read(R/'registered.json')
     rows=[]
@@ -56,7 +60,7 @@ def training():
         job=(root/'job.id').read_text().strip()
         for i,v in enumerate(rr):
             if 'pair'not in v:continue
-            folder=root/job/str(i)
+            folder=folder_for(tag,job,i,v)
             h=read(folder/'handoff.json')
             s=read(folder/'summary.json')
             f=next((r for r in h.get('sides',[])if r['face']=='y_pos'),None)
@@ -134,15 +138,27 @@ def validation(tag):
         h=read(folder/'handoff.json')
         f=next((r for r in h.get('sides',[])if r['face']=='y_pos'),{})
         details={}
-        if tag in ('finger-sense','wrist-load'):
+        if tag in ('finger-sense','wrist-load','wrist-level'):
             changes=[]
             if f.get('free_ticks'):changes.append('moving grip')
-            if f.get('prior_press'):
+            if tag=='wrist-level' and f.get('prior_press'):
+                details.update(aligned=False,attempted=True)
+                assert f['prior_press']['deflection']['weak']
+                assert f['retry_align']==f['prior_press']['clear']
+                changes.append('align')
+                if f.get('retry_abandoned') or f.get('approach') is None:
+                    changes.append('no second approach')
+                else:
+                    last=f['settling'][-1]
+                    assert last['ready']>=2 and last['t']==f['approach']
+                    assert abs(last['dz'])<.008 and abs(last['normal'])<=.003
+                    details['aligned']=True
+            if f.get('prior_press') and (tag!='wrist-level' or details.get('aligned')):
                 old=f['prior_press']
                 assert old['reason']=='dwell' and old['retreat_distance']>.070
-                assert old['clear']==f['approach'] and 0<old['height']-f['height']<.0081
+                assert old['clear']==f.get('retry_align',f['approach']) and 0<old['height']-f['height']<.0081
                 changes.append('second pass')
-                if tag=='wrist-load':
+                if tag in ('wrist-load','wrist-level'):
                     assert old['deflection']['weak']
                     tick=next(v['tick']for v in h['wiped']if v['phase']=='sides_clear_x')+4+f['approach']
                     event=a['events'].get(LABEL)
@@ -154,6 +170,26 @@ def validation(tag):
             actions=f.get('vertical',{}).get('rows',[])
             applied=1000*sum(v['trim']for v in actions)
             assert 0<=applied<=4.0001 and all(4<=r['age']<=24 for r in actions)
+        elif tag=='unwind-pairs':
+            late=h.get('later') or {}
+            actions=[v for v in late.get('install_log',[]) if 'unwind_m'in v]
+            applied=1000*sum(v['unwind_m'] for v in actions)
+            assert len(actions)<=3 and all(0<v['unwind_m']<=.005001 for v in actions)
+            assert all(v['tick']==actions[0]['tick']+4*i and v['relieve']>0. for i,v in enumerate(actions))
+            if actions:
+                v=actions[0]
+                assert v['phase']=='lower' and v['lag']>.060 and v['tip_lead']>.060 and v['xy']<=.025
+            assert 0<=applied<=15.001
+            details.update(attempts=len(actions),probe_mm=applied,
+                       released=late.get('release') is not None,seated=bool(late.get('seated')))
+        elif tag=='fixture-pairs':
+            late=h.get('later') or {}
+            probes=[r for r in late.get('install_log',[]) if 'fixture_probe' in r]
+            applied=sum(r['fixture_probe'] for r in probes)*1000
+            assert all(0<=r['fixture_probe']<=.001501 for r in probes)
+            assert 0<=applied<=56.1
+            details.update(attempts=len(probes),probe_mm=applied,
+                       released=late.get('release') is not None,seated=bool(late.get('seated')))
         elif tag=='recheck-pairs':
             changes=[]
             if any(r.get('action')=='late_load' for r in h.get('floor_response',[])):
@@ -162,7 +198,7 @@ def validation(tag):
             changes+=sorted({r['clearance_change']for r in (h.get('later')or {}).get('install_log',[])
                                   if 'clearance_change'in r})
             applied=int(bool(changes))
-        elif tag not in ('finger-sense','wrist-load'):
+        elif tag not in ('finger-sense','wrist-load','wrist-level'):
             applied=float(f.get('lateral_adjustment',0.))*1000
             action=f.get('lateral_choice')
             assert 0<=applied<=16.0001
@@ -171,7 +207,7 @@ def validation(tag):
             if applied:assert action and action['action']
         if not c['probe_arm']:assert applied==0.
         rows.append(dict(pair=i//2,arm=c['probe_arm'],scene=c['scene'],score=a['score'],flags=a['flags'],
-                         credited=LABEL in a['events'],requested=applied,motion=(' + '.join(changes) or 'none')if tag in ('finger-sense','recheck-pairs','wrist-load')else mm(applied),path=a['summary'],**details,**trajectory(folder,h,f)))
+                         credited=LABEL in a['events'],requested=applied,motion=(' + '.join(changes) or 'none')if tag in ('finger-sense','recheck-pairs','wrist-load','wrist-level')else mm(applied),path=a['summary'],**details,**trajectory(folder,h,f)))
     pairs=group(rows)
     totals=[sum(p[j]['score']for p in pairs)for j in (0,1)]
     walls=[sum(p[j]['credited']for p in pairs)for j in (0,1)]
@@ -185,18 +221,30 @@ def validation(tag):
         f'{wins} better, {len(pairs)-wins-losses} tied, {losses} worse. {active} changed targets and {flags} flagged runs. All paired outcomes count, including those with no opportunity to act.','',
         '| Start | Reference | Candidate | +Y reference / candidate | Target change | Measured Z over first 24 ticks, reference / candidate |',
         '|---:|---:|---:|---|---:|---:|']
-    if tag in ('finger-sense','recheck-pairs','wrist-load'):
+    if tag in ('finger-sense','recheck-pairs','wrist-load','wrist-level'):
         card[-2]=card[-2].replace('Target change','Actual action').replace('Measured Z over first','Measured Z over most recent')
     for a,b in pairs:
         score=lambda r:"["+str(r['score'])+"/13]("+r['path']+")"
         hit=lambda r:'yes'if r['credited']else'no'
         card.append(f"| {a['scene']} | {score(a)} | {score(b)} | {hit(a)} / {hit(b)} | {b['motion']} | {mm(a.get('dz24_mm'))} / {mm(b.get('dz24_mm'))} |")
-    if tag=='wrist-load':
+    if tag in ('fixture-pairs','unwind-pairs'):
+        card=card[:-len(pairs)] if pairs else card
+        card[-2]='| Start | Reference | Candidate | Opened after support | Additional request | Seated check |'
+        hit_release=lambda x:'yes' if x['released'] else 'no'
+        for a,b in pairs:
+            card.append(f"| {a['scene']} | {score(a)} | {score(b)} | {hit_release(a)} / {hit_release(b)} | {mm(b['probe_mm'])} | {a['seated']} / {b['seated']} |")
+        if tag=='unwind-pairs':
+            card+=['','The request reduces a sideways lead under a supported release. Inspect activation before attributing any improvement to this mechanism.']
+        else:card+=['','Three repeats at each of two previous stalls and one run each on two other starts. The probe can request a small downward adjustment. The usual support checks must pass before release.']
+    if tag in ('wrist-load','wrist-level'):
         extra=sum(bool(b.get('credited_after_retry')) for a,b in pairs)
-        card+=['',f'New final-wall credit after reentry occurred in {extra} of {active} repeated attempts. This counts events after the second approach. The first approach can diverge between runs.']
-    if len(pairs)==n:
+        entry=sum(bool(b.get('aligned'))for a,b in pairs) if tag=='wrist-level'else active
+        card+=['',f'New final-wall credit after reentry occurred in {extra} of {entry} repeated attempts. This counts events after the second approach. The first approach can diverge between runs.']
+    if len(pairs)==n and tag not in ("fixture-pairs","unwind-pairs"):
         card+=['',f'Two-sided exact sign test on non-tied total scores, p = {sign_p(wins,losses):.4f}. The sample is small.']
     cohort='Eight selected development starts'if n==8 else 'Twelve reserved starts excluded from the training ledger'
+    if tag=='unwind-pairs':cohort='Eight paired trials on seven development starts'
+    if tag=='fixture-pairs':cohort='Eight paired trials on four development starts'
     card+=['',cohort+'. Scores are from the first episode of fresh participant sessions. The treatment never receives evaluator events. A missing measurement can mean no sustained contact. Negative Z indicates downward motion.','']
     store(stem,card,rows)
     print(title,lead,active,flags)

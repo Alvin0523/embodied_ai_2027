@@ -32,6 +32,7 @@ def prepared(spec,data,pins):
                 flags='unsupported and premature disqualify promotion')
 
 def freeze():
+    from feedback_contact_restart import collect
     assert digest(R/'registered.json')==CODE
     spec=read(R/'registered.json')
     data=collect(TRIALS[0],spec['training'][:24])+collect(TRIALS[1],spec['training'][24:])
@@ -47,7 +48,7 @@ def freeze():
         manifest=read(H/tag/'sources.json')
         assert all(manifest[k]==ref[k]for k in pins_actor)
         assert all(manifest[k]==v for k,v in ref.items()if not k.endswith('/plan.json'))
-        assert manifest['iteration/feedback_contact_learn.py']==digest('iteration/feedback_contact_learn.py')
+        assert manifest['iteration/feedback_contact_learn.py']==digest(Path('iteration/feedback_contact_learn.py'))
     with (R/'actor.lock').open('a')as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         if POLICY.exists():

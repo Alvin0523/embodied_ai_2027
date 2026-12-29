@@ -236,6 +236,14 @@ def trial(i):
         assert 'learn_draw'not in spec
         row.update(training_only=False,probe_pair=spec['probe_pair'],probe_arm=spec['probe_arm'],
                    family='contact_validation')
+    if spec.get('development_group')=='relief_pilot':
+        assert spec['release_guard']==('unwind_only' if spec['probe_arm'] else 'both')
+        row.update(training_only=False,probe_pair=spec['probe_pair'],probe_arm=spec['probe_arm'],
+                   family='relief_pilot')
+    if spec.get('development_group')=='fixture_pilot':
+        assert spec['release_guard']==('probe' if spec['probe_arm'] else 'both')
+        row.update(training_only=False,probe_pair=spec['probe_pair'],probe_arm=spec['probe_arm'],
+                   family='fixture_pilot')
     if 'wrist_response'in spec and spec.get('development_group')=='shaft_pilot':
         assert not set(('learn_draw','probe_weights','demo_descent','check_fingers','early_descent')).intersection(spec)
         row.update(training_only=False,probe_pair=spec['probe_pair'],probe_arm=spec['probe_arm'],

@@ -1,4 +1,4 @@
-"""Two isolated training instances in an explicitly sized, single-GPU allocation."""
+"""Two isolated simulation instances in an explicitly sized, single-GPU allocation."""
 import json,os,sys,time,subprocess,tempfile
 from pathlib import Path
 from hybrid_launch import H,read,atomic,verify,alive
@@ -7,6 +7,28 @@ def cases(plan,k):
     assert len(plan)%2==0 and 0<=k<len(plan)//2
     n=2*k
     a,b=plan[n:n+2]
+    if len(plan)==20:
+        # Same uniform participant on distinct starts. These are whole
+        # evaluations, independent of the randomized intervention protocol.
+        assert len({r['scene'] for r in plan})==20
+        assert a['wallctl'] in ('supported','verified','motion','soft_load') and a['interface']=='participant'
+        assert not set(('learn_draw','probe_arm','probe_pair','probe_weights','demo_descent','check_fingers')).intersection(a)
+        assert all(r==dict(a,scene=r['scene']) for r in plan)
+        return n,n+1
+    if a['development_group']=='relief_pilot':
+        assert {a['probe_arm'],b['probe_arm']}=={0,1}
+        ref,alt=(b,a) if a['probe_arm']else (a,b)
+        assert ref['probe_pair']==k and ref['wallctl']=='coordinated' and ref['release_guard']=='both'
+        assert alt==dict(ref,probe_arm=1,release_guard='unwind_only')
+        assert not set(('learn_draw','probe_weights','demo_descent','check_fingers','wrist_response','surface_checks')).intersection(ref)
+        return n,n+1
+    if a['development_group']=='fixture_pilot':
+        assert {a['probe_arm'],b['probe_arm']}=={0,1}
+        ref,alt=(b,a) if a['probe_arm']else (a,b)
+        assert ref['probe_pair']==k and ref['wallctl']=='coordinated' and ref['release_guard']=='both'
+        assert alt==dict(ref,probe_arm=1,release_guard='probe')
+        assert not set(('learn_draw','probe_weights','demo_descent','check_fingers','wrist_response','surface_checks')).intersection(ref)
+        return (n,n+1)
     if a['development_group']=='shaft_pilot':
         assert {a['probe_arm'],b['probe_arm']}=={0,1}
         assert a==dict(b,probe_arm=a['probe_arm'],wrist_response=a['wrist_response'])
@@ -82,7 +104,9 @@ def main():
     sec=time.monotonic()-then
     for i,r in zip(pair,done):
         assert r['scene']==plan[i]['scene'] and not r['assisted'] and r['client']=='galbot_client.Session'
-        if 'learn_draw'in plan[i]:
+        if len(plan)==20:
+            assert not set(('training_only','probe_pair','probe_arm')).intersection(r)
+        elif 'learn_draw'in plan[i]:
             assert r['training_only'] and r['learning_draw']==plan[i]['learn_draw']
         else:
             assert not r['training_only'] and r['probe_arm']==plan[i]['probe_arm']

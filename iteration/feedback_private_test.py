@@ -49,15 +49,23 @@ try:
             for state in (a,b):
                 assert state.later.brake_margin==selected.brake_margin
                 assert state.later.release_guard==selected.release_guard
+                if hasattr(selected,'settle_retry'):
+                    assert state.settle_retry==selected.settle_retry
+                if hasattr(selected,'review_slide'):
+                    assert state.review_slide==selected.review_slide
                 assert state.transport_forecast==selected.transport_forecast
                 assert state.reach_forecast==selected.reach_forecast
+            if selected.release_guard=='intent':
+                from feedback_release_intent import score,confirm
+                assert score([],[],np.zeros(3),.092) is None
+                assert callable(confirm)
             if selected.reach_forecast or selected.transport_forecast:
                 from feedback_reach_lookahead import Lookahead
                 Lookahead.from_project('.')
             if selected.transport_forecast:
                 from feedback_transport_hook import TransportHook
                 assert callable(TransportHook.command)
-        if selected.wall in ('coordinated','travel','repress','travel_retry'):
+        if selected.wall in ('coordinated','travel','repress','supported','verified','motion','soft_load','travel_retry'):
             from feedback_retained import ObservedGrip
             from feedback_wipe import install
             fresh=SimpleNamespace(_command=lambda *a:None)
@@ -65,7 +73,29 @@ try:
             retained=ObservedGrip(0)
             assert retained.fit and u is fresh
             assert all(hasattr(u,k) for k in ('departure','flat_pad','floor_response'))
-            assert hasattr(u,'press_retry')==(selected.wall in ('repress','travel_retry'))
+            assert hasattr(u,'press_retry')==(selected.wall in ('repress','supported','verified','motion','soft_load','travel_retry'))
+            if selected.wall in ('supported','verified','motion','soft_load'):
+                assert getattr(u.side_factory,'link_check',False)==(selected.wall in ('verified','motion','soft_load'))
+                assert getattr(u.side_factory,'motion_check',False)==(selected.wall in ('motion','soft_load'))
+                assert getattr(u.floor_response,'check_impulse',False)==(selected.wall=='soft_load')
+                assert getattr(u.side_factory,'soft_contact',False)==(selected.wall=='soft_load')
+                assert u.press_retry.protect_retry and u.side_factory.far_only
+                assert u.side_factory.load_only and not u.near.hold_on_load
+            if getattr(selected,'wrist_response',False):
+                from feedback_wrist_response import bind as sense
+                from feedback_downstroke import bind as stroke
+                u.sides=None
+                sense(u)
+                stroke(u,retry_only=not selected.early_descent)
+                if selected.wall in ('motion','soft_load'):
+                    from feedback_fingers import FingerCheck
+                    from feedback_wrist_response import WristCheck
+                    assert issubclass(u.side_factory,FingerCheck)
+                    assert u.side_factory.needs_retest is WristCheck.needs_retest
+                assert u.shaft_bound and u.down_bound and 0.<u.side_factory.stroke_prior<=.004
+                assert u.side_factory.after_reentry==bool(not selected.early_descent)
+                assert a.wrist_response and b.wrist_response
+                print('Wrist and downstroke',u.side_factory.stroke_prior)
             print('Loaded grip cross-check and adaptive contact support for',selected.wall)
         if getattr(selected,'verify_trend',False):assert a.p.finish.seat.watch and b.p.finish.seat.watch
         if getattr(selected,'approach_planner',None):assert a.p.finish.approach_planner==selected.approach_planner

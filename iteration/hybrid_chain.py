@@ -90,10 +90,12 @@ class Chain:
                         install_feedback(self.wipe,self.wallctl)
                         if getattr(self,'surface_checks',False):
                             self.wipe.press_retry.pitch_enabled=True
+                            self.wipe.press_retry.review_slide=getattr(self,'review_slide',False)
                             self.wipe.floor_response.delayed=True
                         if getattr(self,'wrist_response',False):
                             from feedback_wrist_response import bind as sense_load
                             sense_load(self.wipe)
+                            self.wipe.side_factory.settle_retry=getattr(self,'settle_retry',False)
                         if getattr(self,'early_descent',False) or getattr(self,'wrist_response',False):
                             from feedback_downstroke import bind as descend
                             descend(self.wipe,retry_only=not getattr(self,'early_descent',False))
@@ -155,7 +157,7 @@ class Chain:
             if getattr(planner,'reposition',False) and getattr(planner,'settled',False):
                 self.anchor.closure_orientation=np.asarray(obs['eef_quat'][1]).copy()
                 self.anchor.closure_pitch=float(planner.pitch)
-            if getattr(self,'wallctl',None) in ('support','both','bridge','coordinated','travel','repress','travel_retry','pressure_window','responsive'):
+            if getattr(self,'wallctl',None) in ('support','both','bridge','coordinated','travel','repress','supported','verified','motion','soft_load','travel_retry','pressure_window','responsive'):
                 from feedback_retained import ObservedGrip
                 self.gate=ObservedGrip(t)
             else:

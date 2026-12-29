@@ -36,20 +36,26 @@ class Profile:
     surface_checks: bool = False
     wrist_response: bool = False
     early_descent: bool = False
+    review_slide: bool = False
+    settle_retry: bool = False
 
     def __post_init__(self):
         if self.wall not in ("corridor", "retain", "edge", "incline", "withdraw", "relief", "bridge", "egress",
-                              "reserve", "combine", "margin", "pivot", "center", "balance", "coordinated", "travel", "repress", "travel_retry", "pressure_window", "responsive", "floor"):
+                              "reserve", "combine", "margin", "pivot", "center", "balance", "coordinated", "travel", "repress","supported","verified","motion","soft_load", "travel_retry", "pressure_window", "responsive", "floor"):
             raise ValueError("unrecognized wipe configuration")
         if self.turn not in ("roll_early", "align_track") or not (self.park is False or self.park in ("stance","advance")):
             raise ValueError("unknown posture controller")
         if self.approach_planner not in (None,"grasp","center","place","pocket"):
             raise ValueError("unknown reach planner")
-        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent)):
+        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry)):
             raise ValueError("boolean options required")
-        if (self.wrist_response or self.early_descent) and self.wall not in ("coordinated","travel","repress","travel_retry","pressure_window","responsive"):
+        if (self.wrist_response or self.early_descent) and self.wall not in ("coordinated","travel","repress","supported","verified","motion","soft_load","travel_retry","pressure_window","responsive"):
             raise ValueError("wrist feedback needs a confirmed plateau")
-        if self.surface_checks and self.wall not in ("repress","travel_retry","responsive"):
+        if self.settle_retry and (not self.wrist_response or self.wall not in ("verified","motion","soft_load")):
+            raise ValueError("settling correction requires wrist and linkage checks")
+        if self.review_slide and (not self.surface_checks or self.wall not in ("supported","verified","motion","soft_load")):
+            raise ValueError("slide confirmation requires protected surface recovery")
+        if self.surface_checks and self.wall not in ("repress","supported","verified","motion","soft_load","travel_retry","responsive"):
             raise ValueError("surface recovery requires the single retry controller")
         if self.late_verification and not self.verify_again:
             raise ValueError('late verification requires a trend-veto review')
@@ -57,7 +63,7 @@ class Profile:
             raise ValueError('additional wrist assessment needs reach forecasting')
         if self.verify_again and not self.verify_trend:
             raise ValueError('renewal requires the camera trend check')
-        if self.release_guard not in (None,"pressure","rebound","both","early","clear"):
+        if self.release_guard not in (None,"pressure","rebound","both","early","clear","probe","probe_clear","unwind_only","unwind","intent"):
             raise ValueError("unrecognized release check")
         if self.release_guard and self.insertion != "reactive":
             raise ValueError("release checks require reactive placement")
@@ -143,6 +149,8 @@ def _activate(m, profile):
     c.surface_checks = profile.surface_checks
     c.wrist_response = profile.wrist_response
     c.early_descent = profile.early_descent
+    c.review_slide = profile.review_slide
+    c.settle_retry = profile.settle_retry
     return c
 
 

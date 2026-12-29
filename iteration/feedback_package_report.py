@@ -73,7 +73,8 @@ def publish(part='matched',tags=('r06','r07')):
             paired.append((a['score'],b['score']))
             delta=f"{b['score']-a['score']:+d}"
         lines.append(f"| {i+1} | {describe(a)} | {describe(b)} | {delta} |")
-    out='GalBot-package-'+part
+    assert len(tags)==2 and all(len(f)==3 and f.startswith('r') and f[1:].isdigit() for f in tags)
+    out='GalBot-package-'+part+('' if tags==('r06','r07')else '-'+tags[0]+'-'+tags[1])
     n=len(paired)
     a,b=(sum(x[j]for x in paired)for j in (0,1))
     tally=[f"{tag} has {sum(x['status']=='verified'for x in rows[tag])}/{len(ids)} verified." for tag in tags]

@@ -181,6 +181,7 @@ class Near:
         assert f['kind']=='train' and f['faces']['x_pos']['kept']>=500
         self.desired=-float(f['faces']['x_pos']['q'][0][3])
         self.bound=.21 if strong else .125
+        self.hold_on_load=self.loaded_retry=False
         self.total=0.
         self.log=[]
 
@@ -190,6 +191,16 @@ class Near:
         if (pressure is None or pressure.halt is not None or agent.failed is not None or
             pressure.phase not in ('wall','dwell','exit') or not _fresh(sample)
             or not agent.gate.retained() or abs(sample['angle']-pressure.load)>.065):return a
+        if self.hold_on_load and pressure.phase in ('wall','dwell'):
+            # Only the rearmed second press can reach this branch. Keep the
+            # normal request and stop tilting once the pad has taken load.
+            # The exit branch below still unwinds every prior adjustment.
+            if (not self.loaded_retry and pressure.still>=1 and sample['tick']==agent.diag
+                    and sample['state']=='held' and abs(sample['angle']-pressure.side_load)>.001):
+                self.loaded_retry=True
+                agent.press_retry.log.append(dict(tick=agent.diag,action='maintain_tilt',
+                        bias=float(self.total),jaw=float(sample['angle']-pressure.side_load)))
+            if self.loaded_retry:return a
         _,local,root,frame=_measured(obs)
         current=Rotation.from_quat(obs['eef_quat'][1]).as_matrix()[:,0]
         requested=frame@Rotation.from_quat(prior[10:14]).as_matrix()

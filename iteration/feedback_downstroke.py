@@ -42,9 +42,17 @@ class Downstroke:
         if self.after_reentry and not f.get('prior_press'):return row
         age=t-f['contact']
         if age==0:
-            self.pre_tip=float(p[2])
-            self.stroke_used=0.
-            f['vertical']=dict(want=self.stroke_prior,first=t,rows=[])
+            # Rejecting a moving hold does not grant a new stroke budget.
+            # Count every delivered trim since the first tentative hold in
+            # this approach. A new pass after full withdrawal is independent.
+            continuing=(getattr(self,'motion_check',False) and f.get('free_ticks',0)>0
+                        and not f.get('prior_press') and 'vertical' in f)
+            if continuing:
+                f['vertical'].setdefault('resumed',[]).append(t)
+            else:
+                self.pre_tip=float(p[2])
+                self.stroke_used=0.
+                f['vertical']=dict(want=self.stroke_prior,first=t,rows=[])
             return row
         if before!='contact' or 'vertical'not in f or age>28:return row
         rec=f['vertical']
