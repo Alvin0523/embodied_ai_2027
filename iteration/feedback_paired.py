@@ -126,7 +126,7 @@ def report(tag='whole-client',sha='ba75ad6275f5b0d648bca8d88d176b2cc575fd6e7f7ba
             '',f'Peak allocated CUDA memory {max(x["current"]["mib"]for x in seen)/1024:.2f} GiB. Slowest run by p95 inference latency {max(x["current"]["p95"]for x in seen):.1f} ms.'])
         if n==20 and not missed:
             avg=statistics.mean(completed) if completed else float('inf')
-            card.extend(['',f'Approximate placement of this local score against the 29 Dec public table would be {compare(raw,avg)}. Official hidden starts can differ.'])
+            card.extend(['',f'The local score would fall around position {compare(raw,avg)} on the [30 December public table](https://nrp.gov.sg/SGEAIchallenge/leaderboard/) checked at 00.56 SGT. Official hidden starts can differ.'])
         else:card.extend(['','A final comparison requires all 20 starts and no unresolved sequence flags.'])
         card+=['','| Milestone | Previous | Current | Change |','|---|---:|---:|---:|']
         for label,token in [('Lid open','1b_'),('Old part up','2_'),('Old part packed','3_'),('Sponge up','4a_'),
