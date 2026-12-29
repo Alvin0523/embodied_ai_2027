@@ -352,6 +352,75 @@ class Landing:
         return max(amount,-allowed)
 
 
+# Each demonstration contributes one vote. The first two limits are the
+# 75th percentiles of peak lateral and axial tip error near the mount.
+# The third is the corresponding ordinary (within-episode p90) axial lag.
+# See feedback_envelope_fit.py for the exact training filter and transform.
+TRACKING_ENVELOPE=(.044469643384,.038954377174,.035432577133)
+
+
+class PlacementEnvelope:
+    """Shorten simultaneous lateral and downward requests on a stalled edge.
+
+    Never advance, rotate or open the hand. Ordinary support observations and
+    post-release camera checks remain the only routes to the next stage.
+    """
+    def __init__(self):
+        self.arm=None
+        self.started=None
+        self.last=None
+        self.closed=False
+        self.horizontal=0.
+        self.vertical=0.
+
+    def step(self,history,above,fall,delta,residual,tip_lead,wrist,profile):
+        if self.closed or len(history)<2:return
+        active=self.started is not None
+        old,self.arm=self.arm,None
+        if active:self.closed=True
+        row=history[-1]
+        t=row['tick']
+        prev=history[-2]
+        lag=row['lag']
+        step=profile['lower_step']
+        nominal=TRACKING_ENVELOPE[2]
+        if (row['phase']!='lower' or prev['phase']!='lower' or prev['tick']!=t-4
+                or not np.isfinite(np.r_[row['tip'],prev['tip'],row['grip'],t,lag,row['xy'],
+                    row['error'],above,fall,delta,residual,tip_lead,wrist,step]).all()
+                or not (fall>=profile['min_fall'] and .012<above<.060
+                    and .025<row['xy']<.043 and np.linalg.norm(residual)<.045
+                    and 1.30<row['grip']<1.665 and lag<.091 and row['error']<.100
+                    and np.linalg.norm(np.subtract(row['tip'],prev['tip']))<profile['max_step']
+                    and 0.<2*step<nominal)):
+            return
+        distance=float(np.linalg.norm(tip_lead))
+        unit=tip_lead/max(1.e-8,distance)
+        if (distance>=.145 or distance<.025 or lag<2*step
+                or float(delta@unit)<.75*row['xy'] or float(wrist[:2]@unit)<.012):
+            return
+        if not active:
+            if lag<=TRACKING_ENVELOPE[1] or distance<=TRACKING_ENVELOPE[0]:return
+            if old!=t-4:
+                self.arm=t
+                return
+        elif t!=self.last+4 or t-self.started>=48:
+            return
+        # Move towards the observed wrist, away from the load. The lateral
+        # adjustment must reduce both the tip and wrist tracking errors.
+        xy=max(0.,min(.16*step,distance-TRACKING_ENVELOPE[0],
+                      float(wrist[:2]@unit)-.012,.016-self.horizontal))
+        dz=max(0.,min(.25*step,lag-nominal,.026-self.vertical))
+        if xy+dz<1.e-6 or (dz>0. and wrist[2]+dz>0.):return
+        move=np.r_[-xy*unit,dz]
+        if np.linalg.norm(wrist+move)>=np.linalg.norm(wrist):return
+        if not active:self.started=t
+        self.last=t
+        self.closed=False
+        self.horizontal+=xy
+        self.vertical+=dz
+        return move
+
+
 class MountCompliance:
     """Relieve a loaded wrist that is rotating over the edge of the mount.
 
@@ -622,6 +691,29 @@ class Install:
         if self.stage=='carry' and rise>=p['min_rise'] and radius<=.05:self._stage('lower')
         lower=self.stage=='lower'
         contact=lower and supported(p,tip,self.prev,d,self.peak,lag,g)
+        if (lower and not contact and getattr(self,'placement_envelope',False)
+                and self.placement is not None and self.placement.adjusted
+                and self.placement.samples and self.placement.samples[-1]['tick']==self.t
+                and self.release_check.started is None and self.contact_probe.start is None):
+            fresh=self.placement.samples[-1]
+            residual=np.subtract(fresh['target'],fresh['estimated'])[:2]
+            if not hasattr(self,'envelope'):self.envelope=PlacementEnvelope()
+            move=self.envelope.step(self.log,-d[2],self.peak-tip[2],d[:2],residual,
+                                    cmdtip[:2]-now[:2],out[7:10]-local,p)
+            if move is not None:
+                from feedback_insertion import tracking
+                previous=out[7:10].copy()
+                out[7:10]+=move
+                if (not tracking(out,local,q,now,previous)
+                        or np.linalg.norm(out[7:10]-local)>=np.linalg.norm(previous-local)
+                        or np.linalg.norm(out[7:10]-previous)>.005
+                        or out[9]<previous[2]):
+                    return self._stop('placement relief tracking limit')
+                self.log[-1].update(load_relief=(out[7:10]-previous).tolist(),
+                                    lateral_load=float(np.linalg.norm(cmdtip[:2]-now[:2])))
+                self.support=0
+                self.prev=tip.copy()
+                return out
         if (lower and not contact and getattr(self,'soft_mount',False)
                 and self.placement is not None and self.placement.adjusted
                 and self.placement.samples and self.placement.samples[-1]['tick']==self.t

@@ -50,6 +50,8 @@ try:
                 assert state.later.brake_margin==selected.brake_margin
                 if hasattr(selected,'touch_feedback'):
                     assert state.touch_feedback==selected.touch_feedback
+                if hasattr(selected,'placement_envelope'):
+                    assert state.later.placement_envelope==selected.placement_envelope
                 if hasattr(selected,'expert_descent'):
                     assert state.later.expert_descent==selected.expert_descent
                 if hasattr(selected,'landing'):
