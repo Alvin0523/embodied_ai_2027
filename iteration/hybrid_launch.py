@@ -15,6 +15,11 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-grip':
+        rows=plan_for('whole-verified')
+        early=(331,4150,8365,7745,5532,1495,7272,591)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,grip_alignment=True) for r in rows]
     if key=='whole-shift':
         # This comparison isolates the frozen actor's only action on the lead.
         rows=plan_for('whole-verified')
@@ -685,7 +690,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -875,6 +880,9 @@ def submit(name,key,cap,minutes=32,predecessor=None):
             if paired:
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
+                return
+            if key=='whole-grip':
+                log.write(f'\n### {stamp()} · Align an obstructed grip before the first wall\n\nJob {job} checks an observation-based first approach on the unchanged lead. When the elbow is folded, use the wrist marker and grip estimate to bound excess shaft tilt. When the forearm has reached its rotation limit, resume an interrupted alignment only in confirmed free motion as that joint moves away from the limit. Track corrections and new credits independently. The order changes to inspect earlier misses first. At most {slots} GPUs.\n')
                 return
             if key=='whole-shift':
                 log.write(f'\n### {stamp()} · Isolate the 16 mm free approach to the last wall\n\nJob {job} uses the original verified participant on the same 20 starts. Apply the learned policy’s only selected motion when advancing with retained grip in the free approach. Allow no lateral correction under load or during a second approach. Record use of the correction, preceding surfaces, last wall, subsequent milestones and complete scores. Maximum {slots} GPUs.\n')

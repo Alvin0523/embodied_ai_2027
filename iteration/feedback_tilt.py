@@ -174,6 +174,38 @@ class Edge(Corridor):
             self.hold_ticks=68
             self.faces[-1]['dwell_requested']=self.hold_ticks
 
+# Regularized logistic fit on 49 closed-loop development approaches.
+# Rebuild with feedback_grip_fit.py. Inputs precede the first wall command.
+FOLDED_RISK=(-2.9632573446407924,1.7031585531846085,-.2592093281307914,.7355489193137461)
+APPROACH_LIMIT=-.101858745
+
+
+def folded_inputs(marker,jaw,shaft):
+    return np.r_[1.,np.clip([(marker-54.)/.6,(1.15-jaw)/.005,(shaft+.08)/.02],-3.,3.)]
+
+
+def folded_risk(obs,sample,requested):
+    q=obs['joint_pos']
+    marker=sample.get('detection')
+    if (marker is None or len(marker)<3 or not sample.get('aligned') or not sample.get('fresh')
+            or sample['state']!='held' or not -2.93<q[54]<-2.55
+            or not 1.12<sample['angle']<1.18 or not 48.<marker[0]<60.
+            or not 42.<marker[1]<61. or not 400.<marker[2]<1050.
+            or not -.13<requested[0,0]<-.02 or not requested[2,0]>.90
+            or not np.isfinite(np.r_[marker,sample['angle'],requested.ravel()]).all()):
+        return None
+    z=folded_inputs(marker[0],sample['angle'],requested[0,0])
+    return float(1./(1.+np.exp(-z@FOLDED_RISK)))
+
+
+def limit_tilt(requested,step):
+    """Reduce negative pitch only, preserving rotation about the measured tip."""
+    x,z=requested[0,0],requested[2,0]
+    if step>=0. or z<=.9 or x<=APPROACH_LIMIT:return 0.
+    limit=np.arcsin(APPROACH_LIMIT/np.hypot(x,z))-np.arctan2(x,z)
+    return float(np.clip(limit,step,0.))
+
+
 class Near:
     """Align the shaft in the observed frame while keeping the loaded pad still."""
     def __init__(self,strong=False):
@@ -182,6 +214,9 @@ class Near:
         self.desired=-float(f['faces']['x_pos']['q'][0][3])
         self.bound=.21 if strong else .125
         self.hold_on_load=self.loaded_retry=False
+        self.grip_alignment=False
+        self.fold_risk=self.first_wall=None
+        self.marked=False
         self.total=0.
         self.log=[]
 
@@ -216,6 +251,20 @@ class Near:
             # Respect the successful shallow angle once measured.
             if current[0]<-.060 or requested[0,0]<=self.desired:return a
             step=-min(.015,self.bound+self.total,max(0.,.28*(requested[0,0]-self.desired)))
+            if (self.grip_alignment and pressure.phase=='wall' and self.first_wall is None
+                    and pressure.wall_touch is None and pressure.wall is not None
+                    and pressure.age-pressure.wall==4 and sample['tick']==agent.diag):
+                self.first_wall=pressure.wall
+                self.fold_risk=folded_risk(obs,sample,requested)
+            if (self.grip_alignment and pressure.wall==self.first_wall
+                    and self.fold_risk is not None and self.fold_risk>=.65):
+                safe=limit_tilt(requested,step)
+                if safe>step+1.e-7 and not self.marked:
+                    self.marked=True
+                    self.log.append(dict(t=agent.diag,phase=pressure.phase,bias=float(self.total),
+                             sensor_x=float(current[0]),command_x=float(requested[0,0]),
+                             risk=self.fold_risk,limited_step=safe,prior_step=float(step)))
+                step=safe
         if abs(step)<1.e-7:return a
         stable=Rotation.from_rotvec([0.,step,0.]).as_matrix()@requested
         B=frame.T@stable

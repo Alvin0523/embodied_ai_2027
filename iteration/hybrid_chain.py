@@ -88,6 +88,9 @@ class Chain:
                     if getattr(self,'wallctl',None):
                         from feedback_wipe import install as install_feedback
                         install_feedback(self.wipe,self.wallctl,shift_approach=getattr(self,'shift_approach',False))
+                        if getattr(self,'grip_alignment',False):
+                            self.wipe.near.grip_alignment=True
+                            self.wipe.flat_pad.grip_alignment=True
                         if getattr(self,'withdraw_progress',False):
                             from feedback_exit import Progress
                             dep=self.wipe.departure
