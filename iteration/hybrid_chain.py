@@ -104,7 +104,7 @@ class Chain:
                             self.wipe.floor_response.delayed=True
                         if getattr(self,'wrist_response',False):
                             from feedback_wrist_response import bind as sense_load
-                            sense_load(self.wipe)
+                            sense_load(self.wipe,final_support=getattr(self,'final_support',False))
                             self.wipe.side_factory.settle_retry=getattr(self,'settle_retry',False)
                             self.wipe.side_factory.verify_unload=getattr(self,'verify_unload',False)
                             self.wipe.side_factory.retry_after_pressure=getattr(self,'retry_after_pressure',False)

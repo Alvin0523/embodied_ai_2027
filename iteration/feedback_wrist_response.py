@@ -546,7 +546,7 @@ class WristCheck(Retest):
         return row
 
 
-def bind(wipe):
+def bind(wipe,*,final_support=False):
     if getattr(wipe,'shaft_bound',False):return
     assert wipe.sides is None and not getattr(wipe,'finger_bound',False)
     base=wipe.side_factory
@@ -560,5 +560,10 @@ def bind(wipe):
     else:
         class Sensed(WristCheck,base):
             pass
+    if final_support:
+        # Set the flags only on this session's subclass. They act after
+        # a normal dwell and do not authorize contact or release.
+        Sensed.load_only=True
+        Sensed.link_check=True
     wipe.side_factory=Sensed
     wipe.shaft_bound=True

@@ -11,7 +11,12 @@ def cases(plan,k):
         # Same uniform participant on distinct starts. These are whole
         # evaluations, independent of the randomized intervention protocol.
         assert len({r['scene'] for r in plan})==20
-        assert a['wallctl'] in ('supported','verified','motion','soft_load') and a['interface']=='participant'
+        assert a['interface']=='participant'
+        if a['wallctl']=='repress':
+            assert a.get('final_support') is True and a['release_guard']=='clear'
+            assert a['wrist_response'] is True and a['surface_checks'] is True
+        else:
+            assert a['wallctl'] in ('supported','verified','motion','soft_load')
         assert not set(('learn_draw','probe_arm','probe_pair','probe_weights','demo_descent','check_fingers')).intersection(a)
         assert all(r==dict(a,scene=r['scene']) for r in plan)
         return n,n+1
