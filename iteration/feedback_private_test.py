@@ -53,6 +53,8 @@ try:
                     assert state.settle_retry==selected.settle_retry
                 if hasattr(selected,'review_slide'):
                     assert state.review_slide==selected.review_slide
+                if hasattr(selected,'retry_after_pressure'):
+                    assert state.retry_after_pressure==selected.retry_after_pressure
                 if hasattr(selected,'finger_clearance'):
                     assert state.finger_clearance==selected.finger_clearance
                 if hasattr(selected,'verify_unload'):

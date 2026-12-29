@@ -49,7 +49,9 @@ class Retest:
         # than 70 mm back. Re-enter only if the first hold remained ambiguous.
         if self.phase=='retreat' and self.faces and self.faces[-1]['face']=='y_pos':
             f=self.faces[-1]
-            if (self.needs_retest(f) and not f.get('prior_press') and f['reason']=='dwell'
+            limited=(f['reason']=='pressure limit' and f.get('rearm_limit')==t
+                     and getattr(self,'retry_after_pressure',False))
+            if ((limited or (f['reason']=='dwell' and self.needs_retest(f))) and not f.get('prior_press')
                 and f.get('clear')==t and f.get('retreat_distance',0.)>.070
                 and self.good>=6 and self.halt is None and not self.missing
                 and self.gate.samples[-1]['tick']==self._finger_tick and held(self.gate)
@@ -75,6 +77,9 @@ class Retest:
                 self._free_until=None
                 f.update(approach=t,contact=None,retreat=None,clear=None,reason=None,
                          height=float(self.height),dwell_requested=self.hold_ticks,rejected=0)
+                return
+            if limited:
+                self.stop(t,'pressure limit')
                 return
         self._finger_trace=deque(maxlen=24)
         self._free_until=None

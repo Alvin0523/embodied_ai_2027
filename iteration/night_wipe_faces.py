@@ -251,6 +251,12 @@ class Faces:
                     f['clear']=t
                     f['retreat_distance']=float((self.back-p[:2])@self.normal)
                     if f['reason']!='dwell':
+                        # Pressure withdrawal still happens immediately. Only
+                        # a fully cleared grip can be assessed for re-entry.
+                        retry=getattr(self,'retry_cleared',None)
+                        if (f['reason']=='pressure limit' and retry is not None
+                                and retry(t,p,lag,sample)):
+                            return target
                         self.stop(t,f['reason'])
                         return target
                 self.start(t,p)

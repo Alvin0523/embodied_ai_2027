@@ -43,6 +43,7 @@ class Profile:
     seat_rebound: bool = False
     verify_unload: bool = False
     finger_clearance: bool = False
+    retry_after_pressure: bool = False
 
     def __post_init__(self):
         if self.wall not in ("corridor", "retain", "edge", "incline", "withdraw", "relief", "bridge", "egress",
@@ -52,7 +53,7 @@ class Profile:
             raise ValueError("unknown posture controller")
         if self.approach_planner not in (None,"grasp","center","place","pocket"):
             raise ValueError("unknown reach planner")
-        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance)):
+        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure)):
             raise ValueError("boolean options required")
         if (self.wrist_response or self.early_descent) and self.wall not in ("coordinated","travel","repress","supported","verified","motion","soft_load","travel_retry","pressure_window","responsive"):
             raise ValueError("wrist feedback needs a confirmed plateau")
@@ -72,6 +73,9 @@ class Profile:
             raise ValueError("unrecognized release check")
         if self.release_guard and self.insertion != "reactive":
             raise ValueError("release checks require reactive placement")
+        if self.retry_after_pressure and not (self.surface_checks and self.wrist_response
+                                               and self.wall=="verified"):
+            raise ValueError("pressure recovery needs verified wrist and finger feedback")
         if self.finger_clearance and not (self.surface_checks and self.wall=="verified"):
             raise ValueError("unloaded pitch needs protected contact and verified finger sensing")
         if self.verify_unload and not (self.wrist_response and self.settle_retry and
@@ -174,6 +178,7 @@ def _activate(m, profile):
     c.settle_retry = profile.settle_retry
     c.verify_unload = profile.verify_unload
     c.finger_clearance = profile.finger_clearance
+    c.retry_after_pressure = profile.retry_after_pressure
     return c
 
 

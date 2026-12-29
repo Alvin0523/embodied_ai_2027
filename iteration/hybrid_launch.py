@@ -15,6 +15,11 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-pressure':
+        rows=plan_for('whole-verified')
+        early=(2725,591,7272,1393,5213,9350,3869,331)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,retry_after_pressure=True) for r in rows]
     if key=='whole-clearance':
         rows=plan_for('whole-verified')
         # Check both recent alerts and successful controls before the rest.
@@ -648,7 +653,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -839,6 +844,8 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
                 return
+            if key=='whole-pressure':
+                log.write(f'\n### {stamp()} · Last-wall pressure recovery\n\nJob {job} repeats the same lead on all 20 development starts. The only change is one optional re-entry after measured full clearance from an interrupted last-wall press. Keep the original pressure cut-out, grip and motion limits. Record actual re-entries, resulting contact, blocked and restored later milestones and matched losses. The test uses up to {slots} GPUs with two independent sessions per GPU.\n')
             if key=='whole-clearance':
                 log.write(f'\n### {stamp()} · First-wall finger clearance\n\nJob {job} repeats the fixed 235-point participant on the same 20 development starts with only the unloaded wrist correction enabled. Require a positive slip alert, no late linkage load, actual retreat, fresh grip, stable position and measured direction change. Keep the first approach, normal command, contact time and later sequence unchanged. Count triggered motion, settled retries, wall credit, costs to successful starts and the full score separately. Up to {slots} jobs in parallel.\n')
                 return

@@ -104,7 +104,8 @@ def align_unload(f,elapsed,body_step,xy_lead,remaining):
     """
     d=(f.get('prior_press') or {}).get('deflection') or {}
     very_weak=d.get('span',1.)<.001 and d.get('bend',1.)<.0008
-    if (not 56<=elapsed<=100 or not (very_weak or shallow_bend(d)) or
+    after_limit=(f.get('prior_press') or {}).get('reason')=='pressure limit'
+    if (not 56<=elapsed<=100 or not (after_limit or very_weak or shallow_bend(d)) or
             f.get('link_support') is not None or not 0<=body_step<.002 or
             not (0.<remaining<=.0025) or not np.isfinite(xy_lead)):
         return 0.
@@ -122,6 +123,32 @@ def align_unload(f,elapsed,body_step,xy_lead,remaining):
 
 
 class WristCheck(Retest):
+    def retry_cleared(self,t,p,lag,sample):
+        """Use one new approach after an interrupted press and a full withdrawal.
+
+        At this point the standard controller has seen six consecutive
+        clearance readings with an XY tracking error below 6 mm. The common
+        re-entry code also checks the wrist, jaw, floor and lateral bounds.
+        No commanded force, speed or pressure threshold is increased.
+        """
+        if (not getattr(self,'retry_after_pressure',False) or self.phase!='retreat'
+                or self.halt is not None or self.missing or not self.faces):return False
+        f=self.faces[-1]
+        if (f['face']!='y_pos' or f.get('reason')!='pressure limit'
+                or f.get('contact')is None or f.get('retreat')is None
+                or f.get('prior_press') or f.get('rearm_limit') is not None
+                or f.get('clear')!=t or not 0<=f['retreat']-f['contact']<32
+                or not 0<t-f['retreat']<=260 or not .218<f.get('depth',0.)<.33
+                or self.good<6 or self.body_step>=.002 or not sample['fresh']
+                or not sample['aligned'] or sample['state']!='held'
+                or sample['tick']!=self._finger_tick or not self.gate.retained()
+                or not np.isfinite(np.r_[p,lag,self.body_step,sample['angle'],self.load]).all()
+                or np.linalg.norm(lag[:2])>=.006 or abs(lag[2])>=.020
+                or abs(self.load-sample['angle'])>=.022):return False
+        f['rearm_limit']=t
+        self.start(t,p)
+        return self.phase=='align' and self.halt is None and bool(f.get('prior_press'))
+
     def start(self,t,p):
         # Keep the first pass on its original code path. Only after Retest
         # has confirmed a normal, unloaded retreat may we align a second pass.
@@ -191,7 +218,10 @@ class WristCheck(Retest):
                 f['retry_abandoned']=t
                 self.height=self.retry_original_height
                 self.retry_align=False
-                self.start(t,p)
+                if prior.get('reason')=='pressure limit':
+                    self.stop(t,'pressure limit')
+                else:
+                    self.start(t,p)
             else:self.stop(t,'retry alignment timeout')
             return target
         # Use the same vertical correction rate as normal alignment. Keep
@@ -199,7 +229,8 @@ class WristCheck(Retest):
         xy=.18*gap
         if abs(normal)>.003:
             xy-=self.normal*np.clip(normal,-.001,.001)
-        if getattr(self,'settle_retry',False):
+        if (getattr(self,'settle_retry',False) or
+                (f.get('prior_press')or{}).get('reason')=='pressure limit'):
             used=f.get('lead_reduction',0.)
             adjust=align_unload(f,t-self.retry_begin,self.body_step,float(xy@self.normal),.0025-used)
             if adjust>1.e-8:
