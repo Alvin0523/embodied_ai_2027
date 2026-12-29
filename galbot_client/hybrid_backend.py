@@ -46,6 +46,7 @@ class Profile:
     retry_after_pressure: bool = False
     free_roll: bool = False
     calibrated_retry: bool = False
+    settle_entry: bool = False
     post_release: bool = False
 
     def __post_init__(self):
@@ -56,7 +57,7 @@ class Profile:
             raise ValueError("unknown posture controller")
         if self.approach_planner not in (None,"grasp","center","place","pocket"):
             raise ValueError("unknown reach planner")
-        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.post_release)):
+        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.settle_entry,self.post_release)):
             raise ValueError("boolean options required")
         if (self.wrist_response or self.early_descent) and self.wall not in ("coordinated","travel","repress","supported","verified","motion","soft_load","travel_retry","pressure_window","responsive"):
             raise ValueError("wrist feedback needs a confirmed plateau")
@@ -78,7 +79,7 @@ class Profile:
             raise ValueError("release checks require reactive placement")
         if self.post_release and not (self.release_guard=='unwind' and self.insertion=='reactive'):
             raise ValueError("post-release recovery needs measured installation and release")
-        if ((self.free_roll or self.calibrated_retry) and
+        if ((self.free_roll or self.calibrated_retry or self.settle_entry) and
                 not (self.wall=="verified" and self.surface_checks and self.wrist_response)):
             raise ValueError("calibrated wall recovery needs wrist and finger feedback")
         if self.retry_after_pressure and not (self.surface_checks and self.wrist_response
@@ -189,6 +190,7 @@ def _activate(m, profile):
     c.finger_clearance = profile.finger_clearance
     c.free_roll = profile.free_roll
     c.calibrated_retry = profile.calibrated_retry
+    c.settle_entry = profile.settle_entry
     c.retry_after_pressure = profile.retry_after_pressure
     return c
 

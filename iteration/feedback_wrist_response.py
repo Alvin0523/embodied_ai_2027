@@ -96,6 +96,49 @@ def shallow_bend(d):
                 and d.get('bend',1.)<.0028 and d.get('reach',0.)>.220)
 
 
+def stationary_window(history,retreat):
+    """Require at least 28 consecutive ticks of measured support near the far face."""
+    if retreat is None or len(history)<8:return None
+    h=np.asarray(history,dtype=float)
+    if h.ndim!=2 or h.shape[1]!=7:return None
+    # Include the approach. The pad can bear load before the stop detector trips.
+    for end in range(len(h),7,-1):
+        a=h[end-8:end]
+        if (0<=retreat-a[-1,0]<=24 and np.isfinite(a).all()
+                and np.all(np.diff(a[:,0])==4) and np.all(a[:,6]==1)
+                and np.min(a[:,1])>.218 and np.max(a[:,1])<.33
+                and np.max(np.ptp(a[:,1:4],axis=0))<.0025
+                and np.min(a[:,4])>.0015 and np.max(a[:,4])<.010
+                and np.max(np.abs(a[:,5]))<.011):
+            return int(a[-1,0])
+    return None
+
+
+def supported_exit(side,t,p,lag,sample):
+    """Finish a verified far press after normal pressure withdrawal and clearance."""
+    from feedback_fingers import held
+    f=side.faces[-1]
+    if (side.phase!='retreat' or f['face']!='x_neg' or f.get('reason')!='pressure limit'
+            or f.get('clear')!=t or f.get('contact') is None or f.get('retreat') is None
+            or f.get('prior_press') or not 0<t-f['retreat']<=260
+            or f.get('retreat_distance',0.)<=.070 or side.good<6
+            or side.missing or side.halt is not None or not held(side.gate)
+            or sample['tick']!=side._finger_tick or not sample['fresh'] or not sample['aligned']
+            or sample['state']!='held' or abs(sample['angle']-side.side_load)>=.012
+            or abs(sample['angle']-side.load)>=.020 or not 0<=side.body_step<.002
+            or np.linalg.norm(lag[:2])>=.006 or abs(lag[2])>=.020
+            or not .135<(p[:2]-side.origin[:2])@side.normal<.205
+            or abs((p[:2]-side.center)@side.tangent)>.028
+            or abs(p[2]-side.height)>=.020 or p[2]-side.floor<=.060
+            or not np.isfinite(np.r_[p,lag,sample['angle'],side.load,side.side_load]).all()):
+        return False
+    last=stationary_window(getattr(side,'far_load_samples',()),f['retreat'])
+    if last is None:return False
+    f.update(sustained_until=last,cleared_after_pressure=t)
+    side.start(t,p)
+    return side.phase=='align' and side.halt is None
+
+
 def finger_load(history,c,r):
     """Median linkage excursion during a press relative to the two free windows."""
     if c is None or r is None or not 32<=r-c<=56:return None
@@ -190,6 +233,9 @@ class WristCheck(Retest):
         re-entry code also checks the wrist, jaw, floor and lateral bounds.
         No commanded force, speed or pressure threshold is increased.
         """
+        if (getattr(self,'settle_entry',False) and self.faces and
+                self.faces[-1]['face']=='x_neg'):
+            return supported_exit(self,t,p,lag,sample)
         if (not getattr(self,'retry_after_pressure',False) or self.phase!='retreat'
                 or self.halt is not None or self.missing or not self.faces):return False
         f=self.faces[-1]
@@ -313,6 +359,14 @@ class WristCheck(Retest):
         if getattr(self,'link_check',False) and f.get('link_support') is not None:return False
         if getattr(self,'calibrated_retry',False):
             f['weak_contact']=possible_miss(f)
+            if f['weak_contact'] and getattr(self,'settle_entry',False):
+                # Persistent bending and a concurrent release of the finger
+                # linkage corroborate contact even with little jaw travel.
+                z=f['unloading']
+                if (min(z['onset'],z['end'])>=.001 and
+                        z['flex']>=.00028 and z['lead']>=self.rate):
+                    f['support_on_release']=True
+                    return False
             return f['weak_contact']
         key='weak_bend' if getattr(self,'load_only',False) else 'weak'
         weak=((getattr(self,'settle_retry',False) and shallow_bend(f.get('deflection')))
@@ -347,6 +401,16 @@ class WristCheck(Retest):
 
     def advance(self,t,p,local,target,sample):
         self._finger_tick=sample['tick']
+        if (getattr(self,'settle_entry',False) and self.faces and
+                self.faces[-1]['face']=='x_neg' and self.phase in ('approach','contact')):
+            if not hasattr(self,'far_load_samples'):self.far_load_samples=deque(maxlen=24)
+            valid=bool(sample['fresh'] and sample['aligned'] and sample['state']=='held'
+                       and self.gate.retained() and self.halt is None and not self.missing)
+            depth=float((p[:2]-self.origin[:2])@self.normal)
+            lateral=float((p[:2]-self.center)@self.tangent)
+            lead=float((self.frame@(target-local))[:2]@self.normal)
+            self.far_load_samples.append((t,depth,lateral,float(p[2]),lead,
+                                          sample['angle']-self.side_load,int(valid)))
         calibrated=getattr(self,'calibrated_retry',False)
         if (calibrated and self.phase=='align' and self.faces and
                 self.faces[-1]['face']=='y_pos' and not self.faces[-1].get('prior_press')):

@@ -143,6 +143,62 @@ def stable_load(last):
             and np.ptp([s['angle']for s in last])<=.003)
 
 
+def release_vibration(side,t,p,local,target):
+    """One small lift before a stopped, visibly held transfer.
+
+    This starts only after the usual ten waits are exhausted. Keep the
+    wrist centre over the same horizontal point. The original entry and
+    five-reading grip checks still have to pass at the original target.
+    """
+    f=side.faces[-1]
+    g=side.gate.samples[-10:]
+    if not (len(g)==10 and f.get('face') in ('x_neg','y_neg') and
+            side.gate.retained() and side.halt is None and not side.missing
+            and all(x['fresh'] and x['aligned'] and x['state']=='held' for x in g)
+            and np.all(np.diff([x['tick']for x in g])==4)
+            and g[-1]['tick']==side._finger_tick):return None
+    a=np.array([v['angle'] for v in g],float)
+    lag=side.frame@(target-local)
+    d=p[:2]-side.origin[:2]
+    depth=float(d@side.normal)
+    if (not np.isfinite(np.r_[a,p,lag,target,side.body_step,side.load,side.height]).all()
+            or np.max(np.abs(a-side.load))>=.022 or np.ptp(a)>=.022
+            or not (.136<depth<.177 and .16<np.linalg.norm(d)<.27)
+            or not .060<p[2]-side.floor<.20 or abs(p[2]-side.height)>.014
+            or np.linalg.norm(p[:2]-side.entry)>=.013 or side.body_step>=.002
+            or side.v.any() or np.linalg.norm(lag[:2])>=.006 or abs(lag[2])>.014):
+        return None
+    rec=f.get('entry_relief')
+    if rec is None:
+        if stable_load(g[-5:]):return None
+        rec=dict(start=t,z=float(p[2]),span=float(np.ptp(a)),lift=0.,
+                 returning=False,peak=0.,commands=0)
+        f['entry_relief']=rec
+        side.entry_hold=target.copy()
+    age=t-rec['start']
+    up=float(p[2]-rec['z'])
+    drift=side.frame@(target-side.entry_hold)
+    if (age>=100 or age<0 or not -.002<up<.006 or np.linalg.norm(drift[:2])>.0004
+            or abs(drift[2]-rec['lift'])>.0004):return None
+    rec['peak']=max(rec['peak'],up)
+    # The gripper remains closed. Increase vertical clearance only while
+    # the load varies, then return to the previous wrist target once.
+    quiet=stable_load(g[-5:])
+    if up>=.0025 or rec['lift']>=.003-1.e-8 or quiet or age>=32:
+        rec['returning']=True
+    if rec['returning']:
+        z=max(0.,rec['lift']-.00075)
+    else:
+        if lag[2]>.011:return None
+        z=min(.003,rec['lift']+.00075)
+    new=side.entry_hold+side.frame.T@np.array([0.,0.,z])
+    if np.max(np.abs(new-target))>min(.0012,side.rate):return None
+    rec.update(lift=z,commands=rec['commands']+1)
+    if rec['returning'] and z==0.:
+        rec.setdefault('restored',t)
+    return new
+
+
 class LoadedMargin(Margin):
     """Check that the far-side and near-side arm loads have settled before motion."""
     deep_margin=True
@@ -152,10 +208,22 @@ class LoadedMargin(Margin):
         if self.phase!='approach' or self.halt is not None:return a
         f=self.faces[-1]
         need_load=f['face']=='y_neg' or (getattr(self,'wait_both',False) and f['face']=='x_neg')
-        if not need_load or stable_load(self.gate.samples[-5:]):return a
-        if t-before>=568 or f.get('wait_load',0)>=10:
+        rec=f.get('entry_relief')
+        if not need_load:return a
+        quiet=stable_load(self.gate.samples[-5:])
+        if quiet and rec is None:return a
+        if t-before>=568:
             self.stop(t,'unstable entry load')
             return target
+        if f.get('wait_load',0)>=10:
+            a=release_vibration(self,t,p,local,target) if getattr(self,'settle_entry',False) else None
+            if a is None:
+                self.stop(t,'unstable entry load')
+                return target
+            if (quiet and rec is not None and rec.get('restored',t)+20<=t
+                    and abs(p[2]-rec['z'])<=.002 and np.linalg.norm(a-target)<.0004):
+                rec['settled']=t
+                return a
         self.stage=before
         self.phase='align'
         self.good=4

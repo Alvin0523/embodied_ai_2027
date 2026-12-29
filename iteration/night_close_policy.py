@@ -210,7 +210,11 @@ class Approach:
                 or np.linalg.norm(z['tip'][1]-z['tip'][0])<.26):
             self.halt('heading recovery clearance or tracking',t)
             return
-        wanted=0. if abs(pose[2])<=.025 else float(np.clip(-2.5*pose[2],-.15,.15))
+        # A stopped wheel command can relax a few milliradians. Preserve
+        # the entry requirement, then use a narrower band than the original
+        # 60 mrad handoff until all four stationary readings have arrived.
+        limit=.033 if self.hold>0 and abs(self.vprev[2])<1.e-6 else .025
+        wanted=0. if abs(pose[2])<=limit else float(np.clip(-2.5*pose[2],-.15,.15))
         self.vprev[:2]=0.
         self.vprev[2]+=np.clip(wanted-self.vprev[2],-.09,.09)
         out[16:]=WHEELS@self.vprev
