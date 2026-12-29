@@ -74,6 +74,29 @@ class SideView:
         return v
 
 
+def can_realign(z,out,origin,anchor,history,t):
+    """Require a stationary released base and fully clear hands before parking."""
+    if len(history)<3:return False
+    last=history[-3:]
+    if (any(r.get('cleared',0)<11 or r.get('root')is None
+            or r['tick']!=t-12+4*i for i,r in enumerate(last))
+            or any(max(abs(np.asarray(r['grip'])))>=.04 for r in last)):return False
+    delta=z['root']-origin
+    shift=np.linalg.norm(delta[:2])
+    yaw=abs(angle(delta[2]))
+    center=rotate(anchor[:2]-rotate(delta[:2],-origin[2]),-angle(delta[2]))
+    lag=np.linalg.norm(out[:14].reshape(2,7)[:,:3]-z['wrist'],axis=1)
+    prev=np.asarray([r['root'] for r in last])
+    return bool(np.all(np.isfinite(np.r_[z['root'],z['tip'].ravel(),lag,out,prev.ravel()]))
+        and .06<yaw<=.155 and shift<=.04 and np.linalg.norm(center)>.41
+        and np.max(np.abs(prev[:,:2]-z['root'][:2]))<.001
+        and np.max(np.abs(angle(prev[:,2]-z['root'][2])))<.003
+        and np.max(np.abs(out[16:]))<1.e-6 and np.min(out[14:16])>0.
+        and max(abs(z['grip']))<.04 and max(lag)<.035
+        and z['tip'][1,2]-anchor[2]>.095 and z['tip'][0,2]-anchor[2]>.22
+        and np.linalg.norm(z['tip'][1]-z['tip'][0])>.26)
+
+
 def can_brake(center,goal,landmark,tolerance):
     """Finish closer to the learned endpoint if the side landmark may drift out."""
     if not np.isfinite(np.r_[center,goal,landmark,tolerance]).all():return False
@@ -127,7 +150,7 @@ class Approach:
         if t>self.release and self.route is not None:
             quiet=np.all(np.abs(z['grip'])<.45) and z['tip'][1,2]-self.anchor[2]>=.08
             self.clear=self.clear+1 if quiet else 0
-        self.history.append(dict(tick=t,tip=z['tip'][1].tolist(),grip=z['grip'].tolist(),
+        self.history.append(dict(tick=t,root=z['root'].tolist(),tip=z['tip'][1].tolist(),grip=z['grip'].tolist(),
                                  loaded=self.loaded,cleared=self.clear))
 
     def change(self,stage,t):
@@ -162,8 +185,12 @@ class Approach:
             self.halt(self.invalid or 'unconfirmed release and withdrawal',t)
             return
         if np.linalg.norm(z['root'][:2]-self.origin[:2])>.04 or abs(angle(z['root'][2]-self.origin[2]))>.06:
-            self.halt('mobile handoff drift',t)
-            return
+            if not (getattr(self,'post_release',False) and self.mode=='press'
+                    and can_realign(z,out,self.origin,self.anchor,self.history,t)):
+                self.halt('mobile handoff drift',t)
+                return
+            self.restore_yaw=True
+            self.yaw_limit=abs(angle(z['root'][2]-self.origin[2]))+.012
         if not (.35<np.linalg.norm(self.anchor[:2])<.80 and
                 -2.6<self.route[-1,2]<-.7 and np.isfinite(self.route).all()):
             self.halt('route outside approach range',t)
@@ -173,6 +200,27 @@ class Approach:
         self.q0=out[:14].reshape(2,7)[:,3:].copy()
         self.high=self.first.copy()
         self.high[1,2]=max(float(self.poses[6,1,2]),self.first[1,2])
+
+    def restore(self,out,z,pose,lag,t):
+        """Both arms parked. Correct yaw in place before following the learned route."""
+        if (t-self.since>160 or not np.isfinite(np.r_[pose,lag,z['grip'],z['tip'].ravel()]).all()
+                or np.linalg.norm(pose[:2])>.04 or abs(pose[2])>self.yaw_limit
+                or max(lag)>.045 or np.max(np.abs(z['grip']))>.04 or np.min(out[14:16])<=0.
+                or np.min(z['tip'][:,2])<self.anchor[2]+.20
+                or np.linalg.norm(z['tip'][1]-z['tip'][0])<.26):
+            self.halt('heading recovery clearance or tracking',t)
+            return
+        wanted=0. if abs(pose[2])<=.025 else float(np.clip(-2.5*pose[2],-.15,.15))
+        self.vprev[:2]=0.
+        self.vprev[2]+=np.clip(wanted-self.vprev[2],-.09,.09)
+        out[16:]=WHEELS@self.vprev
+        self.hold=self.hold+1 if not wanted and abs(self.vprev[2])<1.e-6 else 0
+        if self.hold>=4:
+            # Resume only inside the original position and heading limits.
+            self.restore_yaw=False
+            self.hold=0
+            self.since=t
+            self.heading_restored=t
 
     def drive(self,out,pose,t):
         # Track successive waypoints in the release frame, with body-frame
@@ -265,7 +313,9 @@ class Approach:
                 self.started=t
                 self.change('done' if self.mode=='clear' else 'drive',t)
         elif self.stage=='drive':
-            self.drive(out,pose,t)
+            if getattr(self,'restore_yaw',False):
+                self.restore(out,z,pose,lag,t)
+            else:self.drive(out,pose,t)
         elif self.stage=='view':
             view=self.camera.update(obs.get(HEAD))
             # Verify the learned terminal approach from achieved base and public
@@ -300,7 +350,7 @@ class Approach:
             if t-self.since>180:self.halt('withdrawal tracking',t)
         self.log.append(dict(tick=t,phase=self.stage,pose=pose.tolist(),center=center.tolist(),
             index=self.index,k=self.k,lag=lag.tolist(),tip=tip.tolist(),grip=z['grip'].tolist(),
-            view=view,match=self.camera.good))
+            view=view,match=self.camera.good,restoring_heading=getattr(self,'restore_yaw',False)))
         return out
 
     def predict(self,obs):

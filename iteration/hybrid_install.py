@@ -150,6 +150,25 @@ def open_stalled(log,elapsed):
                 and min(lag)>-.023 and max(lag)<-.012 and max(err)<.05)
 
 
+def early_reload(samples,dt,had_open,tilt,wrist_lead):
+    """Detect a finger picking up load again during the first second of lift.
+
+    The wrist should have begun lifting after opening. A depressed tip,
+    increasing jaw load and sustained height error can indicate a hooked
+    finger. Reduce the stored lift request while keeping both fingers open.
+    """
+    if dt not in (52,56) or not had_open or len(samples)<4:return False
+    w=np.asarray(list(samples)[-4:],dtype=float)
+    if (w.shape!=(4,6) or not np.isfinite(w).all() or
+            not np.isfinite([tilt,wrist_lead]).all() or
+            not np.array_equal(w[:,0],np.arange(dt-12,dt+1,4))):return False
+    _,up,radius,g,lag,error=w[-3:].T
+    return bool(.0<tilt<.12 and .008<wrist_lead<.04 and
+                -.045<up[-1]<-.015 and -.0008<up[-1]-w[0,1]<.004
+                and max(radius)<.043 and min(g)>.003 and max(g)<.030
+                and min(lag)>-.025 and max(lag)<-.010 and max(error)<.05)
+
+
 class Withdrawal:
     """Adapt a withdrawal only after a confirmed opening request.
 
@@ -162,7 +181,8 @@ class Withdrawal:
         self.release_at=None
         self.rebase=False
         self.used=0.
-    def update(self,dt,offset,g,lag,err,opened,prior,request,clear,pause):
+        self.early=False
+    def update(self,dt,offset,g,lag,err,opened,prior,request,clear,pause,*,reload=None):
         d=float(np.linalg.norm(offset[:2]))
         up=-float(offset[2])
         self.samples.append((dt,up,d,g,lag,err))
@@ -177,6 +197,10 @@ class Withdrawal:
             self.used+=float(np.linalg.norm(move-prior[:2]))
             request[:2]=move
             return 'world_clearance'
+        if (self.release_at is None and reload is not None and pause
+                and early_reload(self.samples,dt,*reload)):
+            self.release_at=dt
+            self.early=True
         if self.release_at is None and open_stalled(self.samples,dt):self.release_at=dt
         if self.release_at is None or dt-self.release_at>=40:return None
         if (abs(g)>.09 or abs(g)<.002 or not -.045<up<.066 or d>=.043 or err>=.05
@@ -185,6 +209,16 @@ class Withdrawal:
             return None
         # Remove up to 2 mm of excess spring displacement at a time.
         # No request below the measured tip. Do not close the gripper.
+        if self.early:
+            # Never push down on a caught finger. Leave at least 4 mm
+            # above the measured wrist and 6 mm above the measured tip.
+            if (reload is None or not np.isfinite(reload).all() or not pause
+                    or reload[2]<=.004 or lag>=-.006 or abs(g)>=.03):
+                self.release_at=dt-40
+                return None
+            request[:2]=prior[:2]
+            request[2]=prior[2]+max(.006+lag,.004-reload[2],-.002)
+            return 'unload_reload'
         request[:2]=prior[:2]
         request[2]=prior[2]+float(np.clip(.006+lag,-.002,.0))
         return 'unload_open'
@@ -359,8 +393,13 @@ class Install:
                 else:self.log[-1]['finger_reload']=True
                 if self.release_check.mode in ('clear','probe_clear','unwind','intent'):
                     prior=self.cmd[-1][-1,7:10]
+                    reload=None
+                    if getattr(self,'post_release',False) and 52<=self.t-self.release<=96:
+                        observed=Rotation.from_quat(obs['eef_quat'][1]).as_matrix()*[1.,-1.,-1.]
+                        tilt=float(Rotation.from_matrix(basis@q@observed.T).as_rotvec()[1])
+                        reload=(self.release_check.open_seen,tilt,float(prior[2]-local[2]))
                     change=self.withdrawal.update(self.t-self.release,offset,g,lag,err,
-                            self.released_xy,prior,out[7:10],self.route.clear,pause)
+                            self.released_xy,prior,out[7:10],self.route.clear,pause,reload=reload)
                     if change is not None:
                         self.log[-1].update(clearance_change=change,
                              clearance_total=float(self.withdrawal.used))

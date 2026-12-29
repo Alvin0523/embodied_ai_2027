@@ -48,6 +48,8 @@ try:
         if hasattr(selected,'release_guard'):
             for state in (a,b):
                 assert state.later.brake_margin==selected.brake_margin
+                if hasattr(selected,'post_release'):
+                    assert state.later.post_release==selected.post_release
                 assert state.later.release_guard==selected.release_guard
                 if hasattr(selected,'settle_retry'):
                     assert state.settle_retry==selected.settle_retry

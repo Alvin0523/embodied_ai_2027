@@ -42,6 +42,7 @@ class Later:
             check=Seated(found['old'],self.first)
             self.install=Install(found,c.cmd,c.history,verifier=check,mode=self.insertion)
             self.install.release_check.mode=getattr(self,'release_guard',None)
+            self.install.post_release=getattr(self,'post_release',False)
             self.tag(t,'replacement carry')
         if self.install.failed is not None:return c.stop(t,self.install.reason)
         if not self.install.done:return self.install.predict(obs)
@@ -58,6 +59,7 @@ class Later:
                     {'flexible':'coupled','reactive':'momentum'}.get(self.insertion,self.insertion))
                 self.route.coordinated.hand_guard=getattr(self,'hand_guard',False)
             self.route.brake_margin=getattr(self,'brake_margin',False)
+            self.route.post_release=getattr(self,'post_release',False)
             self.route.cmd=c.cmd
             self.route.cut=self.route.since=t
             self.tag(t,'side approach')
