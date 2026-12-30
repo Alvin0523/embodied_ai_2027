@@ -169,6 +169,76 @@ def early_reload(samples,dt,had_open,tilt,wrist_lead):
                 and min(lag)>-.025 and max(lag)<-.010 and max(error)<.05)
 
 
+class ReleaseLoad:
+    """Estimate a second finger load after a supported release from public feedback.
+
+    The fit in feedback_unload_fit.py uses 255 development withdrawals. Evaluate
+    once, after three intervals of already commanded opening. Only a reduction
+    in the current horizontal request is allowed, while the jaw is opening.
+    """
+    mean=np.array([
+        13.6622395809,32.95586952703,1.59317511203,27.20277235091,16.19445177006,
+        0.2871044192,15.22173976794,-18.11798888849,11.61764161503,12.1466978975,
+        20.34802024485,59.06844701928,5.83625498094,8.78412253906,0.88366182829,
+        -0.4520236548,-8.27054137802,2.93385578404])
+    sd=np.array([
+        7.6618276938,2.11374000819,0.03451467238,18.98653372316,11.43250008977,
+        0.24637531447,7.68534361722,8.20812324382,6.16006385171,8.93532611692,
+        17.25294099702,41.72641319642,9.04341677791,15.8753434709,0.18031572592,
+        0.09186022138,3.33233401396,3.51286185757])
+    coef=np.array([
+        -2.74763405713,0.22557269297,-0.07922426495,0.23233966959,0.36828393871,
+        0.4134085095,0.29701146628,-0.4895416741,-0.41292629358,0.28848036067,
+        0.50150248354,0.45807310145,0.38508749535,0.0079740878,-0.29291216095,
+        -0.1717556364,0.52035046711,0.25342789566,-0.08935104468])
+
+    @classmethod
+    def probability(cls,rows):
+        if len(rows)!=4:return
+        a,b,c,d=rows
+        if not (a['phase']=='lower' and all(row['phase']=='open' for row in rows[1:])
+                and [r['tick']-a['tick'] for r in rows]==[0,4,8,12]):return
+        w,t=np.array(d['open_lead'])*1e3
+        wa,ta=np.array(a['open_lead'])*1e3
+        norm=np.linalg.norm
+        shift=(np.asarray(d['tip'])-a['tip'])*1e3
+        rad=norm(shift[:2])
+        before=(np.asarray(c['tip'])-a['tip'])*1e3
+        unit=shift[:2]/max(1.,rad)
+        x=np.array([a['xy']*1e3,a['lag']*1e3,a['grip'],norm(ta),norm(wa),
+                    d['grip'],d['lag']*1e3,shift[2],rad,norm(w),norm(t),
+                    d['open_angle']*1e3,w@unit,t@unit,b['grip']-d['grip'],
+                    d['grip']-c['grip'],shift[2]-before[2],rad-norm(before[:2])])
+        if not np.isfinite(x).all():return
+        z=cls.coef[0]+cls.coef[1:]@np.clip((x-cls.mean)/cls.sd,-4.,4.)
+        return float(1./(1.+np.exp(-z)))
+
+    @classmethod
+    def reduce(cls,rows,elapsed,wrist,tcp,remaining):
+        if elapsed not in (12,16,20):return
+        history=rows[-(elapsed//4+1):]
+        if len(history)!=elapsed//4+1:return
+        a,d=history[0],history[-1]
+        if elapsed==12:
+            p=cls.probability(history)
+            if p is None:return
+            d['reload_risk']=p
+            if p<.65 or not .01<d['grip']<.95 or history[-2]['grip']-d['grip']<=.08:return
+        else:
+            # Never restart after an interrupted opening, sign reversal or slip.
+            prev=history[-2]
+            if (not prev.get('open_damping') or prev['tick']+4!=d['tick']
+                or not .001<d['grip']<prev['grip'] or np.dot(prev['open_damping'],wrist)>=0.):return
+        n=np.linalg.norm
+        u,v=n(wrist),n(tcp)
+        r=n(np.subtract(d['tip'],a['tip'])[:2])
+        if not (d['phase']=='open' and d['tick']-a['tick']==elapsed and a['xy']<=.025
+                and .003<r<.045 and .001<d['lag']<.042 and d['error']<.076
+                and u>.010 and v>.016 and wrist@tcp>.7*u*v and remaining>1e-5):return
+        move=-wrist/u*min(.0025,u-.010,v-.016,remaining)
+        if n(wrist+move)<u and n(tcp+move)<v and n(move)>1.e-5:return move
+
+
 class Withdrawal:
     """Adapt a withdrawal only after a confirmed opening request.
 
@@ -621,6 +691,13 @@ class Install:
         radius=float(np.linalg.norm(d[:2]))
         self.log.append(dict(tick=self.t,phase=self.stage,tip=tip.tolist(),lag=float(lag),error=err,
                              grip=g,xy=radius))
+        damping=getattr(self,'opening_damping',False)
+        if damping and (self.release is None or self.t-self.release<=20):
+            observed=Rotation.from_quat(obs['eef_quat'][1]).as_matrix()*[1.,-1.,-1.]
+            w=(basis@out[7:10]+root-obs['eef_pos'][1])[:2]
+            lead=(basis@cmdtip+root-tip)[:2]
+            self.log[-1].update(open_lead=[w.tolist(),lead.tolist()],
+                open_angle=float(Rotation.from_matrix(basis@q@observed.T).magnitude()))
         if getattr(self,'expert_descent',False) and self.release is None:
             self.log[-1]['wrist_lead_xy']=(basis@(out[7:10]-local))[:2].tolist()
         if self.t-self.cut>1680:return self._stop('installation timeout')
@@ -669,6 +746,18 @@ class Install:
                 else:self.retracted=0
             else:
                 self.retracted=0
+                if (damping and self.release_check.mode in ('clear','unwind')
+                        and not pause and not self.release_check.open_seen
+                        and self.cmd[-1][-1,15]>.99 and self.t-self.release<=20):
+                    move=ReleaseLoad.reduce(self.log,self.t-self.release,
+                        out[7:9]-local[:2],cmdtip[:2]-now[:2],
+                        .0075-np.linalg.norm(out[7:9]-self.released_xy))
+                    if move is not None:
+                        xy=out[7:9]+move
+                        if (np.linalg.norm(xy-self.released_xy)<=.007501 and
+                                np.linalg.norm(xy-local[:2])<np.linalg.norm(out[7:9]-local[:2])):
+                            out[7:9]=xy
+                            self.log[-1]['open_damping']=move.tolist()
                 if self.relief and g>.45 and self.t-self.release>=self.relief['ticks']:
                     # Do not let pressure from the previous downstroke trap an
                     # opening finger. Relieve only a stalled, partially open jaw.

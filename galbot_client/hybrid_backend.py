@@ -58,6 +58,7 @@ class Profile:
     touch_feedback: bool = False
     expert_descent: bool = False
     placement_envelope: bool = False
+    opening_damping: bool = False
     focus_lid: bool = False
     shear_check: bool = False
     final_support: bool = False
@@ -71,7 +72,7 @@ class Profile:
             raise ValueError("unknown posture controller")
         if self.approach_planner not in (None,"grasp","center","place","pocket"):
             raise ValueError("unknown reach planner")
-        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.settle_entry,self.supported_clearance,self.post_release,self.soft_mount,self.shift_approach,self.grip_alignment,self.glide,self.preshape,self.landing,self.touch_feedback,self.expert_descent,self.placement_envelope,self.focus_lid,self.shear_check,self.final_support,self.wall_pivot)):
+        if not all(type(v) is bool for v in (self.return_margin,self.hand_guard,self.verify_trend,self.verify_again,self.late_verification,self.positive_entry,self.reach_forecast,self.transport_forecast,self.brake_margin,self.surface_checks,self.wrist_response,self.early_descent,self.review_slide,self.settle_retry,self.inward_reach,self.withdraw_progress,self.seat_rebound,self.verify_unload,self.finger_clearance,self.retry_after_pressure,self.free_roll,self.calibrated_retry,self.settle_entry,self.supported_clearance,self.post_release,self.soft_mount,self.shift_approach,self.grip_alignment,self.glide,self.preshape,self.landing,self.touch_feedback,self.expert_descent,self.placement_envelope,self.opening_damping,self.focus_lid,self.shear_check,self.final_support,self.wall_pivot)):
             raise ValueError("boolean options required")
         if self.preshape and self.approach_planner!='pocket':
             raise ValueError('open-hand correction requires a calibrated sponge approach')
@@ -101,6 +102,10 @@ class Profile:
             raise ValueError("unrecognized release check")
         if self.release_guard and self.insertion != "reactive":
             raise ValueError("release checks require reactive placement")
+        if self.opening_damping and (self.insertion!='reactive' or self.release_guard not in ('unwind','clear')
+                                    or self.post_release or self.soft_mount or self.landing
+                                    or self.expert_descent or self.placement_envelope):
+            raise ValueError("opening feedback requires isolated load and clearance checks")
         if self.placement_envelope and (self.expert_descent or self.landing or self.soft_mount):
             raise ValueError("test the tracking envelope independently")
         if self.expert_descent and (self.landing or self.soft_mount):
@@ -214,6 +219,7 @@ def _activate(m, profile):
     c.later.landing = profile.landing
     c.later.expert_descent = profile.expert_descent
     c.later.placement_envelope = profile.placement_envelope
+    c.later.opening_damping = profile.opening_damping
     c.reach_forecast = profile.reach_forecast
     c.positive_entry = profile.positive_entry
     c.transport_forecast = profile.transport_forecast

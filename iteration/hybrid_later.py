@@ -46,6 +46,7 @@ class Later:
             self.install.landing=getattr(self,'landing',False)
             self.install.expert_descent=getattr(self,'expert_descent',False)
             self.install.placement_envelope=getattr(self,'placement_envelope',False)
+            self.install.opening_damping=getattr(self,'opening_damping',False)
             self.install.post_release=getattr(self,'post_release',False)
             self.tag(t,'replacement carry')
         if self.install.failed is not None:return c.stop(t,self.install.reason)

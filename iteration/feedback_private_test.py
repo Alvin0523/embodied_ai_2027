@@ -58,6 +58,8 @@ try:
                     assert state.shear_check==selected.shear_check
                 if hasattr(selected,'focus_lid'):
                     assert (state.p.guard.focus is not None)==selected.focus_lid
+                if hasattr(selected,'opening_damping'):
+                    assert state.later.opening_damping==selected.opening_damping
                 if hasattr(selected,'placement_envelope'):
                     assert state.later.placement_envelope==selected.placement_envelope
                 if hasattr(selected,'expert_descent'):

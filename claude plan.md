@@ -512,8 +512,23 @@ Fill in as work proceeds. Record failures too.
 
 | Time | Version | Test | Seeds | Result | First failed point | Next action |
 |---|---|---|---|---|---|---|
-| | C29–C55 | Placement counts from the cluster | | | | |
+| 29 Dec 01:46 SGT | C29–C55 | [Scorer audit](out/recheck/claude-evidence/staged.json) across 24 campaigns | 122 distinct, 364 trials | 230 brief lifts, 152 stable openings, 57 part lifts, 17 credited placements in 14 starts. 15 credits followed release | Two placements were credited with a closed gripper. C46–48 were absent | Do not treat this pool of different controllers and reused starts as a success rate for a single policy |
+| 29 Dec 01:49 SGT | G1 data | Native three-view train and evaluation processor | 802 train demonstrations | Default camera stacking failed. Built-in letterboxing passed on the head and both wrists. No changes to original weights | Unequal image sizes | Use the same letterbox configuration for training and inference |
+| 29 Dec 01:52 SGT | G1 smoke 96644 | Two optimizer steps from NVIDIA 373d34e, full action model, vision and projector | Training data only | Train loss 1.290 and checkpoint written | No rollout yet | Validate the saved checkpoint through the batched interface |
+| 29 Dec 01:53 SGT | G1a / G1b | NVIDIA sampler audit at effective batch 32 | Train only | The 20,000-step schedule at default 0.10 visits 654 of 802, whereas 0.02 visits 802 of 802 in 640,000 windows | 148 demonstrations would have been missed | G1b job 96664 uses the broader schedule. Check actual throughput and evaluation scores separately |
+| 29 Dec 01:53 SGT | Batched client | CPU transport and reset checks | Synthetic only | Ten tests passed, including asynchronous resets, transient failures, and 27 terminal slots | GPU model plus container pending | Run the checkpoint on the official simulator |
 | | Scripted | Repeat of 5/13 from reset | | | | |
+| 29 Dec 02:08 SGT | G1A | Early control with stock sampling | Projected 75 episodes at step 1,000 | Saved model and both optimizer partitions verified before allocating its two slots to D6 | Would cover only 654 episodes at 20k | Compare the early checkpoint |
+| 29 Dec 02:08 SGT | D6 | Roundtrip and native loader | All 4,064,520 train rows | Maximum quaternion component error 1.2e−7. Full range and continuous rotation columns verified | Different normalization from G1B | Compare physical errors and scorer outcomes, job 96775 |
+| 29 Dec 02:10 SGT | GPU batch adapter | G1A step 1,000 weights on 1, 2, 4 environments with staggered resets | Training fixture | 96782 failed before model load. Explicit CUDA initialization fixed memory accounting. 96787 passed 240 predicted actions over seven slot resets | Full packaged simulator test pending | Check independent development resets |
+| 29 Dec 02:11 SGT | V17 Euler-1 | 1,700 ticks each from reset | 20 development | 10 brief lifts, 4 stable openings, 2 part-height credits, 0 placements. Mean 0.80 in 34-second previews | No controlled pickup. Both credits on starts 3869 and 9666 with both hands commanded open | Compare the broader G1B checkpoint on identical starts |
+| 29 Dec 02:30 | G1-D6 1k | 96900 + 96902 | 2 nominal + DEV | 0/2 lid. Right angle 34.29°, right XYZ error 224.90 mm | Base drift, no lift | Give it past warmup. Separate angle, position and stability |
+| 29 Dec 02:31 | G1B 2k | 96919 | 49 DEV episodes | Right 126.09 mm, 40.25°, base 175.95 mm/s. 19/690 grip edges | Grip timing lags | Check actual approach 96941 |
+| 29 Dec 02:31 | G3 opening sampler | 96952 | 802 TRAIN | Started 2 GPUs on D6, 23.56% extra opening windows | Pending real results | Compare to D6 under the same start and clock |
+| 29 Dec 02:43 | G1B 3k | 49 DEV, 3,519 windows | Same four-step execution | Right wrist 101.39 mm, grip transitions 38/690 | Precise contact unproven | Check the next saved weights in simulation |
+| 29 Dec 02:45 | Hybrid from reset | 97059 | Four previews, three starts | 5, 0, 4 and 3 points. First run raised the sponge after verified packing | No wipe point. One early hooked part | Keep assisted wipe work separate |
+| 29 Dec 02:52 | Opening and seat variants | 97149 and 97167 | Two paired starts | Scores 0/0 and 2/4. Early trajectories and images differed | No causal estimate for the later checks | Compare archived visual decisions on identical observations |
+| 29 Dec 03:09 | Registered tray and guided sponge | 97351/0 | 1217 development repeat | Packed at 21.24 s then picked up sponge at 25.62 s | Wiping pending | Recheck support after transport, and repeat elsewhere |
 
 ## 12. Open questions
 

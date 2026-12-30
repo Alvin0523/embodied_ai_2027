@@ -39,7 +39,7 @@ def profile():
            park=s['park'],approach_planner=s.get('approach_planner'),
            return_margin=s.get('return_margin',False),hand_guard=s.get('hand_guard',False),
            verify_trend=s.get('verify_trend',False),
-           **{key:s[key] for key in ('release_guard','reach_forecast','transport_forecast','brake_margin','verify_again','late_verification','positive_entry','surface_checks','early_descent','wrist_response','review_slide','settle_retry','inward_reach','withdraw_progress','seat_rebound','verify_unload','finger_clearance','retry_after_pressure','free_roll','calibrated_retry','settle_entry','supported_clearance','post_release','soft_mount','shift_approach','grip_alignment','glide','preshape','landing','touch_feedback','expert_descent','placement_envelope','focus_lid','shear_check','final_support','wall_pivot') if key in s}))
+           **{key:s[key] for key in ('release_guard','reach_forecast','transport_forecast','brake_margin','verify_again','late_verification','positive_entry','surface_checks','early_descent','wrist_response','review_slide','settle_retry','inward_reach','withdraw_progress','seat_rebound','verify_unload','finger_clearance','retry_after_pressure','free_roll','calibrated_retry','settle_entry','supported_clearance','post_release','soft_mount','shift_approach','grip_alignment','glide','preshape','landing','touch_feedback','expert_descent','placement_envelope','opening_damping','focus_lid','shear_check','final_support','wall_pivot') if key in s}))
     if not held or any(r!=held[0] for r in held):
         raise ValueError('a single fixed controller is required')
     return held[0]

@@ -45,7 +45,7 @@ The base-alignment agent tested four variants on matched starts. The full and he
 
 **Current decision.** r08 is the strongest independently checked local candidate at 117/130. r18's 240/260 development result did not transfer. r20's completed 106/130 confirms that its last-wall adjustment is a regression. r21's 216/260 development result does not justify a package comparison given the remaining time. Preserve r08 as the release candidate. The previous private upload is r07, so a new submission would require a deliberate release and upload step.
 
-Use one change per candidate and two levels of evidence. First run the development starts and inspect failed phases and videos. Then package promising candidates and run the same 10 independent starts as r08. Select the highest verified package score, including all assigned timeouts. Keep the 20 reserved starts for one final predeclared release. Do not tune after seeing reserved outcomes. A score or video from one start is diagnostic only. With less than 20 minutes before the stated deadline, prioritize verifying r08 packaging and a handoff for submission over starting a fresh GPU experiment.
+Use one change per candidate and two levels of evidence. First run the development starts and inspect failed phases and videos. Then package promising candidates and run the same 10 independent starts as r08. Select the highest verified package score, including all assigned timeouts. Keep the 20 reserved starts for one final predeclared release. Do not tune after seeing reserved outcomes. A score or video from one start is diagnostic only. Time check (corrected): the deadline is **12:00 noon Singapore time (SGT) on 30 December**. The cluster clock runs on UTC, so convert with `TZ=Asia/Singapore date`. At 08:47 SGT, about 3 h 13 min remained. An earlier version of this guide wrongly implied that less than 20 minutes remained, which was a timezone mistake. The launcher safety stop `LIMIT` in `iteration/hybrid_launch.py` is an engineering buffer, not a challenge rule. It is now **11:00 SGT** (moved from 10:00 SGT for the reserved r08 panel). New submissions need 51 minutes of headroom. Tasks use `--time=50` with that `--deadline`, so no GPU task can start after roughly 10:10 SGT. Within 20 minutes of the noon deadline, prioritize the r08 handoff over any experiment.
 
 ## Commands and locations
 
@@ -60,3 +60,13 @@ Check the clock and deadline first. Inspect current `squeue`, `sacct`, Zellij, r
 ## Exact report paths
 
 The current experiment reports are in `/home/htx_joseph_wong/Documents/Codex/2026-12-24/ok-u-read-the-dikai-ssh/outputs/`. Read `GalBot-focus.md`, `GalBot-architecture.md`, `GalBot-decisions.md`, `GalBot-methods.md`, `GalBot-final-plan.md`, `GalBot-panel-hourly.md`, and `GalBot-package-matched-r07-r20.json` there. The output directory is outside this Git checkout. Avoid a filesystem-wide search. The current Git checkout is `/tier1/htx_joseph_wong/cook/embodied_ai_2027`.
+
+## Final consolidation
+
+Experiments stopped at the user’s direction on 30 December. The final r08 reserved panel completed all 20 episodes with 218/260 points (83.85%) and five full runs. This is a separate set from the development r08 total of 218/260, which had eight full runs. All final seed and archive checks passed. Replacement lift was credited on 12/20, seating on 11/20, and closure on 5/20. Do not tune on these reserved outcomes.
+
+r08 was uploaded and verified at https://huggingface.co/ecm061-team/ecm2027-policy/tree/8c2f9675ca95c040f02c91ff133484bbf879ad1d. The FormSG receipt and organizer acceptance remain unconfirmed here. No GalBot training or evaluation is left running by this consolidation.
+
+The structured project record is https://app.notion.com/p/40274ba041de80d183b8e8622ba6c384. It contains results, failure analysis, architecture, research decisions and the runbook. The earlier Notion planning notes are archived on that page.
+
+The opening-load correction is experimental, disabled by default and absent from the selected r08 archive. Replay and guard checks passed, but no full autonomous evaluation established a score gain. Historical scripts under iteration/ are preserved without moving them because imports and frozen manifests use those paths. Their presence is not evidence that every method worked.

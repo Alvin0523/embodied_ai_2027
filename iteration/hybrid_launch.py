@@ -4,7 +4,7 @@ from pathlib import Path
 from confirm_watch import stamp,read,atomic,shell,queue
 from g1_start import D,allowed
 # Keep the final two hours before the competition deadline clear for delivery.
-LIMIT=datetime.datetime(2026,12,30,2,0,tzinfo=datetime.timezone.utc).timestamp()
+LIMIT=datetime.datetime(2026,12,30,3,0,tzinfo=datetime.timezone.utc).timestamp()  # engineering buffer moved 10:00->11:00 SGT at user request for reserved r08 panel 105755/105762; challenge deadline 12:00 SGT (value is in UTC)
 H=Path('out/recheck/hybrid')
 E=H.parent/'evening'
 def alive():
@@ -15,6 +15,11 @@ from hybrid_budget import available
 def plan_for(key):
     def examples(pairs):
         return [dict(read(E/source/'plan.json')[i],steps=steps) for source,i,steps in pairs]
+    if key=='whole-compliance':
+        rows=plan_for('whole-origin')
+        early=(8365,591,7458,331,9666,1393,5532,4314)
+        rows.sort(key=lambda r:early.index(r['scene']) if r['scene'] in early else len(early))
+        return [dict(r,opening_damping=True) for r in rows]
     if key=='whole-origin':
         # Same controller for all starts. Schedule recent alignment failures
         # and prior clearances early to check both recoveries and regressions.
@@ -760,7 +765,7 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert not matches and available(jobs)>0
         paired=key in ('rl-wall-a','rl-wall-b','rl-wall-eval','demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level')
         if paired:assert len(plan)==(16 if key in ('demo-down','finger-sense','recheck-pairs','wrist-load','unwind-pairs','fixture-pairs','wrist-level') else 24) and (not dep or cap==1)
-        parallel=key in ('whole-origin','whole-tangent','whole-restraint','whole-shear','whole-focus','whole-envelope','whole-supported','whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
+        parallel=key in ('whole-compliance','whole-origin','whole-tangent','whole-restraint','whole-shear','whole-focus','whole-envelope','whole-supported','whole-descent','whole-touch','whole-recontact','whole-cleaning','whole-landing','whole-preshape','whole-glide','whole-grip','whole-shift','whole-mount','whole-transit','whole-feedback','whole-release','whole-pivot','whole-pressure','whole-clearance','whole-support','whole-verified','whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact')
         if parallel:
             assert len(plan)==20 and not paired and (not dep or cap==1 and key in ('whole-motion','whole-soft','whole-intent','whole-slide','whole-align','whole-carry','whole-contact'))
             from feedback_pair_worker import cases
@@ -951,6 +956,8 @@ def submit(name,key,cap,minutes=32,predecessor=None):
                 assert key in ('rl-wall-a','rl-wall-b')
                 log.write(f'\n### {stamp()} · Randomized training {name}\n\nJob {job} pairs {len(plan)} randomized training trials on {total} new starts, with two isolated simulator and actor processes per assigned GPU. Maximum {slots} GPUs at once. The decision during free motion before the last wall is sampled independently of the starting configuration. All rewards are read after the episode stops. Do not pool these cases into any autonomous assessment. [Assignment]({(root/"plan.json").resolve()})\n')
                 return
+            if key=='whole-compliance':
+                log.write(f'\n### {stamp()} · Reduce lateral tracking error during jaw opening\n\nJob {job} adds one release intervention to whole-origin. On 255 development withdrawals, 21 of 28 timeouts showed a second finger load after first opening. A logistic model estimates this from public observations through tick 12 of opening. It can shorten both wrist and tip requests up to 2.5 mm per update, for at most three updates. No change to support, grip, base, withdrawal or verification. Check actual activations against second loads, seating, closure and score. Stop if there is no evidence of transfer.\n')
             if key=='whole-origin':
                 log.write(f'\n### {stamp()} · Measure the unloaded wrist before returning to the final wall\n\nJob {job} adds the calibrated retry to the sensing profile with finger support. After an ambiguous normal press require little finger activity, measured withdrawal and a retained grip. If the free approach gave no reference, use four matched observations early in cleared alignment and require a second independent stable interval. Keep the pressure stop, withdrawal, first approach, time budget, single retry and exit checks. Separate retry requests, actual new contacts and new credits. At most {slots} simultaneous GPUs at launch.\n')
                 return
