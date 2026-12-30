@@ -56,3 +56,7 @@ The development launch is `python iteration/hybrid_launch.py whole-NAME whole-NA
 ## Immediate handoff
 
 Check the clock and deadline first. Inspect current `squeue`, `sacct`, Zellij, r08 packaging, and the latest report. Select r08 based on 117/130 over 10 matched package starts unless a stronger *complete* independent test appears. Verify its archive, checksum and container instructions. Record the exact selected release, hash, completed scores and known runtime caveat. Do not claim 260/260 or top 50 without official evidence. Keep a brief hourly status with a video when one is available. The user said to pause submission, so ask only if a concrete, ready package can be offered before the deadline.
+
+## Exact report paths
+
+The current experiment reports are in `/home/htx_joseph_wong/Documents/Codex/2026-12-24/ok-u-read-the-dikai-ssh/outputs/`. Read `GalBot-focus.md`, `GalBot-architecture.md`, `GalBot-decisions.md`, `GalBot-methods.md`, `GalBot-final-plan.md`, `GalBot-panel-hourly.md`, and `GalBot-package-matched-r07-r20.json` there. The output directory is outside this Git checkout. Avoid a filesystem-wide search. The current Git checkout is `/tier1/htx_joseph_wong/cook/embodied_ai_2027`.
